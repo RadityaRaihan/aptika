@@ -1,0 +1,633 @@
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
+require('dotenv').config({ path: path.resolve(__dirname, '.env'), override: true });
+
+const db = require('./db');
+const { GEMINI_CONFIG, buildGroundedPrompt } = require('./config/geminiPrompt');
+
+// ============================================================================
+// 1. INISIALISASI GEMINI CLIENT & RATE LIMITER SEDERHANA
+// ============================================================================
+let geminiClient = null;
+let lastLoadedKey = '';
+
+function getGeminiClient() {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) return null;
+
+    if (!geminiClient || lastLoadedKey !== apiKey) {
+        try {
+            const { GoogleGenAI } = require('@google/genai');
+            geminiClient = new GoogleGenAI({ apiKey });
+            lastLoadedKey = apiKey;
+        } catch (err) {
+            console.error('[Gemini Init Error]:', err.message);
+            return null;
+        }
+    }
+    return geminiClient;
+}
+
+// State Rate Limiter (Per Pengirim & Global per Menit)
+const senderLastRequestMap = new Map();
+const globalRequestTimestamps = [];
+
+function checkRateLimit(senderKey = 'default') {
+    const now = Date.now();
+
+    // Bersihkan timestamp yang sudah lebih dari 60 detik
+    while (globalRequestTimestamps.length > 0 && now - globalRequestTimestamps[0] > 60000) {
+        globalRequestTimestamps.shift();
+    }
+
+    // 1. Cek batas per pengirim (jeda wajar antar pesan)
+    const lastUserTs = senderLastRequestMap.get(senderKey) || 0;
+    const waitMs = GEMINI_CONFIG.rateLimit.minIntervalPerUserMs - (now - lastUserTs);
+
+    // 2. Cek batas global RPM Free Tier
+    if (globalRequestTimestamps.length >= GEMINI_CONFIG.rateLimit.maxRequestsPerMinuteGlobal) {
+        return {
+            allowed: false,
+            reason: 'GLOBAL_RPM_LIMIT',
+            waitMs: 5000,
+        };
+    }
+
+    senderLastRequestMap.set(senderKey, now);
+    globalRequestTimestamps.push(now);
+
+    return {
+        allowed: true,
+        delayNeededMs: waitMs > 0 ? waitMs : 0,
+    };
+}
+
+/**
+ * Panggil Gemini API dengan System Prompt ketat + Logging + Penanganan Error/Limit
+ */
+async function callGeminiWithGrounding({ pushName, userMessage, dbContextText, tone = 'ramah', extraInstruction = '', senderKey = 'default' }) {
+    const client = getGeminiClient();
+    if (!client) {
+        console.log('[Gemini] API Key belum diisi, menggunakan fallback teks database.');
+        return null;
+    }
+
+    const rateStatus = checkRateLimit(senderKey);
+    if (!rateStatus.allowed) {
+        console.warn(`[Gemini RateLimit] Kuota RPM mendekati batas (${rateStatus.reason}), menggunakan fallback teks database.`);
+        return null;
+    }
+
+    if (rateStatus.delayNeededMs > 0) {
+        await new Promise((r) => setTimeout(r, rateStatus.delayNeededMs));
+    }
+
+    const primaryModel = process.env.GEMINI_MODEL || GEMINI_CONFIG.defaultModel;
+    const candidateModels = [
+        primaryModel,
+        ...(GEMINI_CONFIG.fallbackModels || []).filter((m) => m !== primaryModel),
+    ];
+
+    const fullPrompt = buildGroundedPrompt({
+        pushName,
+        userMessage,
+        dbContextText,
+        tone,
+        extraInstruction,
+    });
+
+    for (const modelName of candidateModels) {
+        try {
+            console.log(`[Gemini Request] Model=${modelName} | Sender=${pushName} | Query="${userMessage.slice(0, 60)}"`);
+            const response = await Promise.race([
+                client.models.generateContent({
+                    model: modelName,
+                    contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+                    config: {
+                        temperature: GEMINI_CONFIG.temperature,
+                    },
+                }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini Response Timeout 9s')), 9000)),
+            ]);
+
+            const text = (response?.text || '').trim();
+            if (text) {
+                console.log(`[Gemini Success] Model=${modelName} (${text.length} chars)`);
+                return text;
+            }
+        } catch (err) {
+            console.warn(`[Gemini Error] (${modelName}): ${err.message.slice(0, 150)}`);
+            // Lanjut coba model fallback berikutnya jika model sedang 503 / 404
+        }
+    }
+
+    return null; // Fallback ke teks database biasa jika semua model Gemini sedang penuh/limit
+}
+
+// ============================================================================
+// 2. QUERY DATABASE RELEVAN & DETEKSI TOPIK (ANTI-HALUSINASI)
+// ============================================================================
+
+async function safeQuery(sql, params = [], fallback = []) {
+    try {
+        const [rows] = await db.query(sql, params);
+        return rows;
+    } catch {
+        return fallback;
+    }
+}
+
+async function getSystemStatsSummary() {
+    const [
+        scheduleRows,
+        magangRows,
+        activeMagangRows,
+        pegawaiRows,
+        asetRows,
+        asetCountRows,
+        taskRows,
+        notaDinasRows,
+        pentestRows,
+        kerentananRows,
+        perubahanItRows,
+        spdRows,
+    ] = await Promise.all([
+        safeQuery('SELECT id, title, date, start_time, end_time, waktu_label, location, participants, status FROM schedules ORDER BY date ASC, start_time ASC LIMIT 25'),
+        safeQuery('SELECT id, nama, nama_kampus, tgl_mulai_magang, tgl_selesai_magang, keterangan FROM magangs ORDER BY id DESC'),
+        safeQuery('SELECT id, nama, nama_kampus, tgl_mulai_magang, tgl_selesai_magang FROM magangs WHERE CURDATE() BETWEEN tgl_mulai_magang AND tgl_selesai_magang'),
+        safeQuery('SELECT id, nama, nip, pangkat, jabatan FROM pegawai ORDER BY id ASC'),
+        safeQuery('SELECT id, kode, nama_aset, spesifikasi_teknis, lokasi, tahun_pembelian FROM daftar_aset_tis WHERE deleted_at IS NULL ORDER BY id DESC LIMIT 15'),
+        safeQuery('SELECT COUNT(*) as total FROM daftar_aset_tis WHERE deleted_at IS NULL', [], [{ total: 0 }]),
+        safeQuery('SELECT id, title, description, priority, status, due_date FROM tasks ORDER BY id DESC LIMIT 15'),
+        safeQuery('SELECT id, nomor_surat, tujuan, dari, perihal, tanggal_surat, status FROM nota_dinas ORDER BY id DESC LIMIT 10'),
+        safeQuery('SELECT id, nomor_surat, tujuan, aplikasi, pelaksana, perihal, tanggal, status FROM hasil_pentests ORDER BY id DESC LIMIT 10'),
+        safeQuery('SELECT id, nomor_surat, aplikasi, tingkat_kerentanan, perihal, rekomendasi, tanggal, status FROM kerentanans ORDER BY id DESC LIMIT 10'),
+        safeQuery('SELECT id, no_rfc, judul, perangkat_daerah, pemohon, jenis_perubahan, tingkat_risiko, status, tanggal FROM smki_perubahan_its ORDER BY id DESC LIMIT 10'),
+        safeQuery('SELECT id, employee_name, destination, purpose, start_date, end_date, status FROM spd_proposals ORDER BY id DESC LIMIT 10'),
+    ]);
+
+    const totalAset = asetCountRows[0]?.total ?? asetRows.length;
+
+    return {
+        counts: {
+            scheduleTotal: scheduleRows.length,
+            magangTotal: magangRows.length,
+            magangAktif: activeMagangRows.length,
+            pegawaiTotal: pegawaiRows.length,
+            asetTotal: totalAset,
+            tugasTotal: taskRows.length,
+            notaDinasTotal: notaDinasRows.length,
+            pentestTotal: pentestRows.length,
+            kerentananTotal: kerentananRows.length,
+            perubahanItTotal: perubahanItRows.length,
+            spdTotal: spdRows.length,
+        },
+        data: {
+            schedules: scheduleRows,
+            magang: magangRows,
+            magangAktif: activeMagangRows,
+            pegawai: pegawaiRows,
+            aset: asetRows,
+            tugas: taskRows,
+            notaDinas: notaDinasRows,
+            pentest: pentestRows,
+            kerentanan: kerentananRows,
+            perubahanIt: perubahanItRows,
+            spd: spdRows,
+        },
+        dbInfo: db.getActiveDbInfo(),
+    };
+}
+
+/**
+ * Klasifikasi topik pertanyaan user & ambil HANYA data database yang relevan.
+ * Jika pertanyaan sama sekali di luar konteks Aptika Tools, tandai `isOutOfContext = true`.
+ */
+async function fetchRelevantDatabaseContext(userMessage) {
+    const q = (userMessage || '').trim();
+    const lower = q.toLowerCase();
+    const summary = await getSystemStatsSummary();
+    const { counts, data } = summary;
+
+    // 1. Topik Surat / Nota Dinas
+    if (/\b(surat|nota dinas|disposisi)\b/i.test(lower)) {
+        return {
+            topic: 'nota_dinas',
+            isOutOfContext: false,
+            hasData: counts.notaDinasTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Administrasi Surat (Nota Dinas)',
+                totalNotaDinas: counts.notaDinasTotal,
+                totalPentest: counts.pentestTotal,
+                totalKerentanan: counts.kerentananTotal,
+                daftarNotaDinas: data.notaDinas,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 2. Topik Pentest
+    if (/\b(pentest|penetration|uji keamanan)\b/i.test(lower)) {
+        return {
+            topic: 'pentest',
+            isOutOfContext: false,
+            hasData: counts.pentestTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Laporan Hasil Pentest',
+                totalLaporanPentest: counts.pentestTotal,
+                daftarPentest: data.pentest,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 3. Topik Kerentanan
+    if (/\b(kerentanan|vulnerability|celah|cve)\b/i.test(lower)) {
+        return {
+            topic: 'kerentanan',
+            isOutOfContext: false,
+            hasData: counts.kerentananTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Advis Kerentanan Aplikasi',
+                totalAdvisKerentanan: counts.kerentananTotal,
+                daftarKerentanan: data.kerentanan,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 4. Topik Perubahan TI / RFC
+    if (/\b(perubahan|rfc|permohonan ti)\b/i.test(lower)) {
+        return {
+            topic: 'perubahan_it',
+            isOutOfContext: false,
+            hasData: counts.perubahanItTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Permohonan Perubahan TI (RFC)',
+                totalRfc: counts.perubahanItTotal,
+                daftarRfc: data.perubahanIt,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 5. Topik SPD / Perjalanan Dinas
+    if (/\b(spd|perjalanan dinas|dinas luar|visum)\b/i.test(lower)) {
+        return {
+            topic: 'spd',
+            isOutOfContext: false,
+            hasData: counts.spdTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Surat Perjalanan Dinas (SPD)',
+                totalSpd: counts.spdTotal,
+                daftarSpd: data.spd,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 6. Topik Magang
+    if (/\b(magang|mahasiswa|pkl|intern|kampus)\b/i.test(lower)) {
+        return {
+            topic: 'magang',
+            isOutOfContext: false,
+            hasData: counts.magangTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Data Peserta Magang Aptika',
+                totalMagangTerdaftar: counts.magangTotal,
+                totalMagangAktif: counts.magangAktif,
+                daftarMagang: data.magang,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 7. Topik Aset TI
+    if (/\b(aset|inventaris|perangkat|hardware|server|laptop)\b/i.test(lower)) {
+        return {
+            topic: 'aset',
+            isOutOfContext: false,
+            hasData: counts.asetTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Daftar Aset TI (SMKI)',
+                totalAsetTi: counts.asetTotal,
+                sampleDaftarAset: data.aset,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 8. Topik Pegawai / ASN / NIP / Jabatan / Cek Nama Pegawai di DB
+    const matchedEmployee = data.pegawai.filter((p) => {
+        const nameParts = String(p.nama || '').toLowerCase().split(/\s+/).filter((w) => w.length >= 3);
+        return nameParts.some((part) => lower.includes(part));
+    });
+
+    if (/\b(pegawai|asn|staff|staf|pejabat|nip|kabid|jabatan|pangkat)\b/i.test(lower) || matchedEmployee.length > 0) {
+        return {
+            topic: 'pegawai',
+            isOutOfContext: false,
+            hasData: counts.pegawaiTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Direktori Pegawai Bidang Aptika',
+                totalPegawai: counts.pegawaiTotal,
+                pegawaiYangCocok: matchedEmployee.length > 0 ? matchedEmployee : undefined,
+                seluruhDaftarPegawai: data.pegawai,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 9. Topik Tugas Digital / Task / Proyek
+    if (/\b(tugas|task|proyek|kerjaan|board|kanban)\b/i.test(lower)) {
+        return {
+            topic: 'tugas',
+            isOutOfContext: false,
+            hasData: counts.tugasTotal > 0,
+            dbContextText: JSON.stringify({
+                modul: 'Manajemen Tugas Digital',
+                totalTugas: counts.tugasTotal,
+                daftarTugas: data.tugas,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 10. Topik SMKI / ISO 27001
+    if (/\b(smki|iso|audit|hardening)\b/i.test(lower)) {
+        return {
+            topic: 'smki',
+            isOutOfContext: false,
+            hasData: true,
+            dbContextText: JSON.stringify({
+                modul: 'SMKI (Sistem Manajemen Keamanan Informasi ISO/IEC 27001)',
+                totalAsetTi: counts.asetTotal,
+                totalPerubahanItRfc: counts.perubahanItTotal,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 11. Topik Ringkasan Sistem / Aptika Tools / Sapaan
+    if (/\b(ringkasan|statistik|rekap|total|aptika|diskominfo|data apa|bisa apa|info sistem)\b/i.test(lower)) {
+        return {
+            topic: 'ringkasan',
+            isOutOfContext: false,
+            hasData: true,
+            dbContextText: JSON.stringify({
+                modul: 'Ringkasan Seluruh Database Aptika Tools',
+                jumlahDataPerModul: counts,
+                jadwalTerdekat: data.schedules.slice(0, 5),
+                daftarPegawai: data.pegawai,
+                daftarTugas: data.tugas,
+            }, null, 2),
+            summary,
+        };
+    }
+
+    // 12. Untuk pertanyaan bebas lainnya (misal "bisa renang ga disana", "hm", "ada kantin ga", dll.)
+    // Tetap sertakan ringkasan lengkap isi database Aptika Tools supaya Gemini bisa mengecek database terlebih dahulu
+    // dan menjawab secara dinamis & kontekstual (misal: "Wah, di data Aptika nggak ada kolam renang atau jadwal renang nih...")
+    return {
+        topic: 'general_check',
+        isOutOfContext: true,
+        hasData: false,
+        dbContextText: JSON.stringify({
+            catatanSistem: 'User menanyakan hal bebas atau kata kunci yang tidak cocok langsung dengan nama modul. Periksa ringkasan database di bawah ini. Jika hal yang ditanyakan user memang tidak ada di data ini, jawablah secara DINAMIS, SANTAI, dan SPESIFIK menyebut hal yang ditanyakan user bahwa hal tersebut tidak ada di data/lokasi/jadwal Bidang Aptika (JANGAN pakai kalimat template kaku!).',
+            informasiKantor: 'Bidang Aplikasi dan Informatika (APTIKA) - Diskominfo Provinsi Jawa Barat, Jl. Tamansari No. 55, Bandung. Jam Kerja: Senin-Jumat 07:30 - 16:00 WIB.',
+            ringkasanJumlahDataDiDatabase: counts,
+            daftarJadwalKegiatanTercatat: data.schedules.slice(0, 10).map((s) => ({
+                tanggal: s.date,
+                waktu: s.waktu_label || s.start_time,
+                kegiatan: s.title,
+                lokasi: s.location,
+            })),
+            daftarAsetTercatat: data.aset.map((a) => ({ nama_aset: a.nama_aset, lokasi: a.lokasi })),
+            daftarPegawaiTercatat: data.pegawai.map((p) => ({ nama: p.nama, jabatan: p.jabatan })),
+        }, null, 2),
+        summary,
+    };
+}
+
+/**
+ * Fallback Format Teks Database Biasa (Digunakan HANYA saat Gemini Error / Rate Limit / Tanpa API Key)
+ */
+function buildDatabaseFallbackReply(contextObj, userMessage, pushName = 'Rekan Aptika', tone = 'ramah') {
+    if (contextObj.isOutOfContext) {
+        const cleanQ = (userMessage || '').trim();
+        if (cleanQ.length <= 4) {
+            return `Halo *${pushName}*! 👋 Ada yang bisa aku bantu cek di database Aptika Tools hari ini? Kamu bisa tanya soal jadwal kegiatan, pegawai, anak magang, aset TI, atau surat ya 😊`;
+        }
+        return `Maaf *${pushName}*, aku udah cek di database Aptika Tools tapi belum nemu informasi soal *"${cleanQ}"* nih 🙏 Aku cuma punya data seputar kegiatan/jadwal kantor, pegawai, anak magang, aset TI, dan surat menyurat Bidang Aptika.`;
+    }
+
+    const { topic, summary } = contextObj;
+    const { counts, data } = summary;
+    const isRamah = tone !== 'formal';
+    const greeting = isRamah ? `Halo *${pushName}*! 👋` : `Yth. *${pushName}*,`;
+
+    if (topic === 'nota_dinas') {
+        if (data.notaDinas.length === 0) {
+            return `${greeting} Saat ini belum ada data *Nota Dinas* yang tercatat di database Aptika Tools. 🙏`;
+        }
+        const list = data.notaDinas
+            .slice(0, 5)
+            .map((nd, i) => `${i + 1}. *${nd.nomor_surat || 'ND'}* — ${nd.perihal || '-'} (Tujuan: ${nd.tujuan || '-'} | Status: *${nd.status || 'draft'}*)`)
+            .join('\n');
+        return `${greeting}\nBerikut data *Nota Dinas* dari database Aptika Tools (Total: *${counts.notaDinasTotal} surat*):\n\n${list}`;
+    }
+
+    if (topic === 'pentest') {
+        if (data.pentest.length === 0) {
+            return `${greeting} Saat ini belum ada data *Laporan Hasil Pentest* di database Aptika Tools. 🙏`;
+        }
+        const list = data.pentest
+            .slice(0, 5)
+            .map((p, i) => `${i + 1}. *${p.aplikasi || p.perihal || 'Aplikasi'}* (${p.nomor_surat || '-'}) — Tujuan: ${p.tujuan || '-'} [${p.status || 'Draft'}]`)
+            .join('\n');
+        return `${greeting}\nBerikut data *Laporan Hasil Pentest* (Total: *${counts.pentestTotal} laporan*):\n\n${list}`;
+    }
+
+    if (topic === 'kerentanan') {
+        if (data.kerentanan.length === 0) {
+            return `${greeting} Saat ini belum ada data *Advis Kerentanan* yang tercatat di database Aptika Tools. 🙏`;
+        }
+        const list = data.kerentanan
+            .slice(0, 5)
+            .map((k, i) => `${i + 1}. *${k.aplikasi || k.perihal || 'Sistem'}* — Risiko: *${k.tingkat_kerentanan || 'Sedang'}* (${k.status || 'Draft'})`)
+            .join('\n');
+        return `${greeting}\nBerikut data *Advis Kerentanan Aplikasi* (Total: *${counts.kerentananTotal} temuan*):\n\n${list}`;
+    }
+
+    if (topic === 'perubahan_it') {
+        if (data.perubahanIt.length === 0) {
+            return `${greeting} Saat ini belum ada pengajuan *Form Perubahan TI (RFC)* di database Aptika Tools. 🙏`;
+        }
+        const list = data.perubahanIt
+            .slice(0, 5)
+            .map((r, i) => `${i + 1}. *${r.no_rfc || `RFC #${r.id}`}* — ${r.judul || '-'} (${r.perangkat_daerah || r.pemohon || '-'}) [${r.status || 'draft'}]`)
+            .join('\n');
+        return `${greeting}\nBerikut data *Permohonan Perubahan TI (RFC)* (Total: *${counts.perubahanItTotal} pengajuan*):\n\n${list}`;
+    }
+
+    if (topic === 'spd') {
+        if (data.spd.length === 0) {
+            return `${greeting} Saat ini belum ada data *Perjalanan Dinas (SPD)* di database Aptika Tools. 🙏`;
+        }
+        const list = data.spd
+            .slice(0, 5)
+            .map((s, i) => `${i + 1}. *${s.employee_name || 'Pegawai'}* — Tujuan: ${s.destination || '-'} (${s.purpose || '-'})`)
+            .join('\n');
+        return `${greeting}\nBerikut data *Surat Perjalanan Dinas (SPD)* (Total: *${counts.spdTotal} perjalanan*):\n\n${list}`;
+    }
+
+    if (topic === 'magang') {
+        if (data.magang.length === 0) {
+            return `${greeting} Saat ini belum ada data *Peserta Magang* yang tercatat di database Aptika Tools. 🙏`;
+        }
+        const rowsToShow = data.magangAktif.length > 0 ? data.magangAktif : data.magang;
+        const list = rowsToShow
+            .slice(0, 10)
+            .map((m, i) => `${i + 1}. *${m.nama}* (${m.nama_kampus || '-'})`)
+            .join('\n');
+        return `${greeting}\nBerikut data *Peserta Magang* di database Aptika Tools:\n• Total Terdaftar: *${counts.magangTotal} orang*\n• Sedang Aktif: *${counts.magangAktif} orang*\n\n${list}`;
+    }
+
+    if (topic === 'aset') {
+        if (counts.asetTotal === 0) {
+            return `${greeting} Saat ini belum ada data *Aset TI* di database Aptika Tools. 🙏`;
+        }
+        const list = data.aset
+            .slice(0, 8)
+            .map((a, i) => `${i + 1}. *${a.nama_aset || a.kode || `Aset #${a.id}`}*${a.lokasi ? ` — Lokasi: ${a.lokasi}` : ''}`)
+            .join('\n');
+        return `${greeting}\nTercatat total *${counts.asetTotal} unit Aset TI* di database Aptika Tools:\n\n${list}`;
+    }
+
+    if (topic === 'pegawai') {
+        if (data.pegawai.length === 0) {
+            return `${greeting} Saat ini belum ada data *Pegawai* di database Aptika Tools. 🙏`;
+        }
+        const list = data.pegawai
+            .slice(0, 10)
+            .map((p, i) => `${i + 1}. *${p.nama}*${p.jabatan ? ` — ${p.jabatan}` : ''}${p.nip ? ` (NIP: ${p.nip})` : ''}`)
+            .join('\n');
+        return `${greeting}\nBerikut data *Pegawai Bidang Aptika* di database (Total: *${counts.pegawaiTotal} orang*):\n\n${list}`;
+    }
+
+    if (topic === 'tugas') {
+        if (data.tugas.length === 0) {
+            return `${greeting} Saat ini belum ada data *Tugas Digital* di database Aptika Tools. 🙏`;
+        }
+        const list = data.tugas
+            .slice(0, 6)
+            .map((t, i) => `${i + 1}. *${t.title || `Tugas #${t.id}`}* — Status: *${t.status || 'todo'}*${t.priority ? ` (${t.priority})` : ''}`)
+            .join('\n');
+        return `${greeting}\nBerikut daftar *Tugas Digital* di database Aptika Tools (Total: *${counts.tugasTotal} tugas*):\n\n${list}`;
+    }
+
+    return (
+        `${greeting}\nBerikut ringkasan data real-time di database *Aptika Tools* saat ini:\n\n` +
+        `• 📅 *Jadwal/Schedule Tercatat:* ${counts.scheduleTotal} jadwal\n` +
+        `• 👥 *Data Pegawai:* ${counts.pegawaiTotal} orang\n` +
+        `• 🎓 *Peserta Magang:* ${counts.magangTotal} terdaftar (${counts.magangAktif} aktif)\n` +
+        `• 💻 *Daftar Aset TI:* ${counts.asetTotal} unit\n` +
+        `• 📋 *Manajemen Tugas:* ${counts.tugasTotal} tugas\n` +
+        `• 📄 *Nota Dinas (Surat):* ${counts.notaDinasTotal} dokumen\n` +
+        `• 🔒 *Laporan Pentest:* ${counts.pentestTotal} laporan\n` +
+        `• ⚠️ *Advis Kerentanan:* ${counts.kerentananTotal} temuan\n` +
+        `• 🔄 *Perubahan TI (RFC):* ${counts.perubahanItTotal} permohonan`
+    );
+}
+
+/**
+ * Ekstraksi teks 1 baris menjadi objek agenda { waktu, kegiatan, lokasi, peserta }
+ */
+function extractAgendaFromFreeTextLocal(text) {
+    const clean = text.trim();
+    const timeRegex = /(?:jam|pukul|pk\.?)\s*(\d{1,2}[.:]\d{2}(?:\s*[-–s/d]+\s*(?:\d{1,2}[.:]\d{2}|selesai)(?:\s*wib)?)?)|(\d{1,2}[.:]\d{2}\s*[-–]\s*(?:\d{1,2}[.:]\d{2}|selesai)(?:\s*wib)?)|(\d{1,2}[.:]\d{2}(?:\s*wib)?)/i;
+    const locRegex = /\b(?:di|lokasi\s*:?|tempat\s*:?|ruang)\s+([^,|\n]+?)(?=\s+(?:peserta|bersama|pic|tim)\b|$)/i;
+    const pesertaRegex = /\b(?:peserta|bersama|pic)\s*:?\s*(.+)$/i;
+
+    const timeMatch = clean.match(timeRegex);
+    let waktu = 'Pk. 09.00 - Selesai';
+    if (timeMatch) {
+        const rawTime = (timeMatch[1] || timeMatch[2] || timeMatch[3] || '').trim();
+        waktu = rawTime.toLowerCase().startsWith('pk')
+            ? rawTime
+            : rawTime.includes('-') || rawTime.includes('–')
+                ? `Pk. ${rawTime}`
+                : `Pk. ${rawTime} - Selesai`;
+    }
+
+    const locMatch = clean.match(locRegex);
+    const pesertaMatch = clean.match(pesertaRegex);
+
+    const lokasi = locMatch ? `Lokasi : ${locMatch[1].trim()}` : '';
+    const peserta = pesertaMatch ? pesertaMatch[1].replace(/^\(|\)$/g, '').trim() : 'Tim Aptika';
+
+    let kegiatan = clean;
+    if (timeMatch) kegiatan = kegiatan.replace(timeMatch[0], '');
+    if (pesertaMatch) kegiatan = kegiatan.replace(pesertaMatch[0], '');
+    if (locMatch) kegiatan = kegiatan.replace(locMatch[0], '');
+    kegiatan = kegiatan.replace(/^[\s,|-]+|[\s,|-]+$/g, '').trim() || clean;
+
+    return { waktu, kegiatan, lokasi, peserta };
+}
+
+/**
+ * Handler Utama FITUR 1:
+ * a. Ambil data relevan dari database berdasarkan pertanyaan user.
+ * b. Jika pertanyaan di luar konteks, tolak dengan sopan (anti-halusinasi).
+ * c. Kirim data database ke Gemini dengan System Prompt tegas dari config/geminiPrompt.js.
+ * d. Jika Gemini error / kena rate limit / belum ada API key, balas dengan format teks database (fallback).
+ */
+async function handleAiQuery(userMessage, pushName = 'Rekan Aptika', tone = 'ramah', contextModule = '', senderKey = 'default') {
+    const cleanPrompt = (userMessage || '').trim();
+    if (!cleanPrompt) return null;
+
+    // 1. Ambil data relevan dari database (termasuk ringkasan DB untuk pertanyaan bebas supaya Gemini bisa mengecek isi DB dulu)
+    const contextObj = await fetchRelevantDatabaseContext(cleanPrompt);
+    console.log(`[Fitur 1 - Intent & DB Context] Sender="${pushName}" | Topic="${contextObj.topic}" | OutOfContext=${contextObj.isOutOfContext} | HasData=${contextObj.hasData}`);
+
+    // 2. SELALU kirim ke Gemini beserta data database-nya supaya jawaban selalu dinamis, luwes, dan menyebut konteks pertanyaan user
+    // (Contoh: kalau ditanya "bisa renang ga disana", Gemini mengecek daftar jadwal/lokasi/aset di DB lalu menjawab "Wah, di kantor/data Aptika nggak ada fasilitas kolam renang nih...")
+    const geminiReply = await callGeminiWithGrounding({
+        pushName,
+        userMessage: cleanPrompt,
+        dbContextText: contextObj.dbContextText,
+        tone,
+        extraInstruction: contextModule ? `User bertanya dari halaman modul: ${contextModule}` : '',
+        senderKey,
+    });
+
+    if (geminiReply) {
+        return geminiReply;
+    }
+
+    // 3. Fallback: HANYA jika Gemini sedang offline/error/rate-limit, balas dengan format teks database kontekstual
+    return buildDatabaseFallbackReply(contextObj, cleanPrompt, pushName, tone);
+}
+
+async function askGemini(prompt, options = {}) {
+    return await handleAiQuery(
+        prompt,
+        options.pushName || 'Rekan Aptika',
+        options.tone || 'ramah',
+        options.contextModule || '',
+        options.senderKey || 'default'
+    );
+}
+
+const generateAIReply = askGemini;
+const askAI = askGemini;
+
+module.exports = {
+    handleAiQuery,
+    askGemini,
+    generateAIReply,
+    askAI,
+    callGeminiWithGrounding,
+    getSystemStatsSummary,
+    extractAgendaFromFreeTextLocal,
+};

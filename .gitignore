@@ -1,0 +1,79 @@
+# ============================================================================
+# 1. ENVIRONMENT & SECRET FILES (JANGAN PERNAH DI-COMMIT!)
+# ============================================================================
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Kunci sesi WhatsApp Baileys (SANGAT RAHASIA - berisi kredensial WA yang login)
+**/auth_info_baileys/
+**/wa-bot/auth_info_baileys/
+**/wa_auth_session/
+**/wa-bot/wa_auth_session/
+**/.git_backup*/
+auth.json
+**/auth.json
+*.pem
+*.key
+**/storage/*.key
+
+# ============================================================================
+# 2. DEPENDENCIES & HEAVY FOLDERS (NODE_MODULES & VENDOR)
+# ============================================================================
+node_modules/
+**/node_modules/
+vendor/
+**/vendor/
+.pnp
+.pnp.*
+
+# ============================================================================
+# 3. BUILD OUTPUTS, CACHE & LOGS
+# ============================================================================
+.next/
+**/.next/
+out/
+**/out/
+build/
+**/build/
+**/public/build/
+**/public/hot
+**/public/storage
+coverage/
+**/coverage/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+*.tsbuildinfo
+
+# Laravel Storage & Cache
+aptika_be/storage/logs/*.log
+aptika_be/storage/framework/cache/data/*
+aptika_be/storage/framework/sessions/*
+aptika_be/storage/framework/views/*.php
+aptika_be/storage/api-docs/
+aptika_be/database/backups/
+*.sql
+
+# ============================================================================
+# 4. OS, IDE & ARCHIVE FILES
+# ============================================================================
+.DS_Store
+Thumbs.db
+*.zip
+*.tar.gz
+*.rar
+.idea/
+.vscode/
+.cursor/
+.codex/
+.nova/
+.zed/
+.phpunit.cache/
+.phpunit.result.cache
+_ide_helper.php
