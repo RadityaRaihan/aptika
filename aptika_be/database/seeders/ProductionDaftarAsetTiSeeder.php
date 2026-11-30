@@ -115,7 +115,7 @@ class ProductionDaftarAsetTiSeeder extends Seeder
 
                 DaftarAsetTi::create([
                     'bidang_id'                 => $bidangId,
-                    'user_id'                   => 1,
+                    'user_id'                   => null,
                     'kode'                      => $row['kode'],
                     'nama_aset'                 => $row['nama_aset'],
                     'nama_aset_id'              => $namaAsetId,

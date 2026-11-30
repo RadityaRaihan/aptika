@@ -2,7 +2,9 @@
   "autoBroadcastEnabled": true,
   "cronTime": "07:00",
   "targetGroupJid": "120363416320868172@g.us",
-  "targetGroupName": "Grup Koordinasi Bidang Aptika",
+  "targetGroupJids": [],
+  "targetGroupName": "Grup Koordinasi Aptika",
   "includeSystemSummary": true,
-  "lastBroadcastAt": null
+  "lastBroadcastAt": null,
+  "groupBotMode": "on"
 }
