@@ -38,6 +38,7 @@ import {
   Briefcase,
   Database,
   Search,
+  RotateCcw,
 } from "lucide-react";
 
 interface LogItem {
@@ -74,6 +75,21 @@ interface AgendaItem {
   status: string;
   createdAt: string;
 }
+
+interface ScheduleActivityLog {
+  id: number;
+  schedule_id: number | null;
+  action: "create" | "update" | "delete" | "restore";
+  actor_phone: string | null;
+  actor_name: string | null;
+  source: string | null;
+  before_data: Record<string, string | number | null> | null;
+  after_data: Record<string, string | number | null> | null;
+  restored_at: string | null;
+  created_at: string;
+}
+
+type GroupBotMode = "on" | "silent" | "off";
 
 type MenuKey =
   | "ringkasan"
@@ -180,6 +196,18 @@ function getTodayIndoDate() {
   });
 }
 
+function getScheduleSnapshotDetails(snapshot: Record<string, string | number | null> | null) {
+  if (!snapshot) return "";
+  return [
+    snapshot.date,
+    snapshot.waktu || snapshot.start_time,
+    snapshot.location || snapshot.lokasi,
+    snapshot.participants || snapshot.peserta,
+  ]
+    .filter((value) => value !== null && value !== undefined && value !== "")
+    .join(" · ");
+}
+
 export default function WaBotDashboardPage() {
   const router = useRouter();
   const [activeMenu, setActiveMenu] = useState<MenuKey>("ringkasan");
@@ -194,6 +222,11 @@ export default function WaBotDashboardPage() {
   const [aiTone, setAiTone] = useState<"ramah" | "formal">("ramah");
   const [aiEngine, setAiEngine] = useState<string>("Aptika Smart Contextual AI Engine");
   const [savingAi, setSavingAi] = useState<boolean>(false);
+  const [groupBotMode, setGroupBotMode] = useState<GroupBotMode>("on");
+  const [savingGroupBotMode, setSavingGroupBotMode] = useState(false);
+  const [activityLogs, setActivityLogs] = useState<ScheduleActivityLog[]>([]);
+  const [restoringActivityId, setRestoringActivityId] = useState<number | null>(null);
+  const [deletingActivityId, setDeletingActivityId] = useState<number | null>(null);
 
   // Statistik Integrasi Modul Aptika Tools
   const [systemCounts, setSystemCounts] = useState<{
@@ -303,6 +336,9 @@ export default function WaBotDashboardPage() {
       if (dataStatus.aiTone === "ramah" || dataStatus.aiTone === "formal") setAiTone(dataStatus.aiTone);
       if (dataStatus.aiEngine) setAiEngine(dataStatus.aiEngine);
       if (dataStatus.scheduleConfig) {
+        if (["on", "silent", "off"].includes(dataStatus.scheduleConfig.groupBotMode)) {
+          setGroupBotMode(dataStatus.scheduleConfig.groupBotMode as GroupBotMode);
+        }
         if (typeof dataStatus.scheduleConfig.autoBroadcastEnabled === "boolean") {
           setAutoBroadcastEnabled(dataStatus.scheduleConfig.autoBroadcastEnabled);
         }
@@ -323,6 +359,11 @@ export default function WaBotDashboardPage() {
       if (resAuto?.automations) setAutomations(resAuto.automations);
       if (resAgendas?.agendas) setAgendas(resAgendas.agendas);
       if (resStats?.counts) setSystemCounts(resStats.counts);
+
+      const resActivity = await fetch(`${BOT_API}/activity-logs`)
+        .then((r) => r.json())
+        .catch(() => null);
+      if (Array.isArray(resActivity?.activityLogs)) setActivityLogs(resActivity.activityLogs);
 
       if (dataStatus.status === "connected") {
         const resGroups = await fetch(`${BOT_API}/groups`);
@@ -347,9 +388,16 @@ export default function WaBotDashboardPage() {
   };
 
   useEffect(() => {
-    fetchAllData();
-    const interval = setInterval(fetchAllData, 4000);
-    return () => clearInterval(interval);
+    const initialFetch = setTimeout(() => {
+      void fetchAllData();
+    }, 0);
+    const interval = setInterval(() => {
+      void fetchAllData();
+    }, 4000);
+    return () => {
+      clearTimeout(initialFetch);
+      clearInterval(interval);
+    };
   }, []);
 
   useEffect(() => {
@@ -547,6 +595,67 @@ export default function WaBotDashboardPage() {
       alert("Gagal menyimpan pengaturan jadwal cron.");
     } finally {
       setSavingScheduleConfig(false);
+    }
+  };
+
+  const handleSetGroupBotMode = async (mode: GroupBotMode) => {
+    setSavingGroupBotMode(true);
+    try {
+      const res = await fetch(`${BOT_API}/group-mode`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Mode grup gagal disimpan.");
+      setGroupBotMode(data.mode);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Gagal menyimpan mode chatbot grup.");
+    } finally {
+      setSavingGroupBotMode(false);
+    }
+  };
+
+  const handleRestoreActivity = async (activityId: number) => {
+    setRestoringActivityId(activityId);
+    try {
+      const res = await fetch(`${BOT_API}/activity-logs/${activityId}/restore`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actorName: "Admin Dashboard" }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Jadwal gagal dipulihkan.");
+      const [resLogs, resAgendas] = await Promise.all([
+        fetch(`${BOT_API}/activity-logs`).then((response) => response.json()),
+        fetch(`${BOT_API}/agendas`).then((response) => response.json()),
+      ]);
+      if (Array.isArray(resLogs.activityLogs)) setActivityLogs(resLogs.activityLogs);
+      if (Array.isArray(resAgendas.agendas)) setAgendas(resAgendas.agendas);
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Gagal memulihkan jadwal.");
+    } finally {
+      setRestoringActivityId(null);
+    }
+  };
+
+  const handleDeleteActivity = async (activity: ScheduleActivityLog) => {
+    const deletesUnrestoredSchedule = activity.action === "delete" && !activity.restored_at;
+    const confirmation = deletesUnrestoredSchedule
+      ? "Hapus catatan audit ini secara permanen? Jadwal akan tetap terhapus dan tidak dapat dipulihkan lagi melalui catatan ini."
+      : "Hapus catatan audit ini secara permanen? Jadwal tidak akan ikut terhapus.";
+    if (!window.confirm(confirmation)) return;
+
+    setDeletingActivityId(activity.id);
+    try {
+      const res = await fetch(`${BOT_API}/activity-logs/${activity.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || "Catatan audit gagal dihapus.");
+      setActivityLogs((current) => current.filter((item) => item.id !== activity.id));
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Gagal menghapus catatan audit.");
+    } finally {
+      setDeletingActivityId(null);
     }
   };
 
@@ -1148,6 +1257,34 @@ export default function WaBotDashboardPage() {
                     <p className="text-slate-500">
                       Mendukung Gemini API Key (<code>wa-bot/.env</code>) &amp; Smart Contextual AI Database Aptika Tools.
                     </p>
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-100 pt-4">
+                  <div className="mb-3">
+                    <h3 className="text-sm font-extrabold text-slate-800">Mode Chatbot Grup</h3>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      ON mengikuti aturan normal, SILENT hanya membalas mention atau command, OFF menonaktifkan balasan grup.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(["on", "silent", "off"] as GroupBotMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        disabled={savingGroupBotMode}
+                        onClick={() => handleSetGroupBotMode(mode)}
+                        className={`rounded-xl border px-3 py-2 text-xs font-extrabold transition disabled:opacity-50 ${
+                          groupBotMode === mode
+                            ? mode === "off"
+                              ? "border-rose-600 bg-rose-600 text-white"
+                              : "border-emerald-600 bg-emerald-600 text-white"
+                            : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300"
+                        }`}
+                      >
+                        {mode.toUpperCase()}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -2013,6 +2150,89 @@ export default function WaBotDashboardPage() {
                             <span className="text-slate-400 shrink-0 font-mono">{log.time}</span>
                           </div>
                         ))
+                      )}
+                    </div>
+                  </div>
+                )}
+                {activeMenu === "log" && (
+                  <div className="mt-5 rounded-2xl border border-slate-100 bg-white/95 p-6 shadow-sm min-w-0">
+                    <div className="mb-3 flex items-center justify-between gap-3">
+                      <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                        <Calendar size={16} className="text-emerald-600" /> Audit Perubahan Jadwal
+                      </h2>
+                      <span className="text-xs text-slate-400">{activityLogs.length} aktivitas</span>
+                    </div>
+                    <div className="max-h-96 overflow-y-auto space-y-2 pr-1">
+                      {activityLogs.length === 0 ? (
+                        <p className="text-xs text-slate-400 italic">Belum ada aktivitas perubahan jadwal.</p>
+                      ) : (
+                        activityLogs.map((activity) => {
+                          const snapshot = activity.after_data || activity.before_data;
+                          const title = snapshot?.title || snapshot?.kegiatan || `Jadwal #${activity.schedule_id ?? "-"}`;
+                          const beforeDetails = getScheduleSnapshotDetails(activity.before_data);
+                          const afterDetails = getScheduleSnapshotDetails(activity.after_data);
+                          const activityBusy = restoringActivityId === activity.id || deletingActivityId === activity.id;
+                          const actionLabel = {
+                            create: "TAMBAH",
+                            update: "EDIT",
+                            delete: "HAPUS",
+                            restore: "PULIHKAN",
+                          }[activity.action];
+                          return (
+                            <div
+                              key={activity.id}
+                              className="flex flex-col gap-2 rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                            >
+                              <div className="min-w-0">
+                                <span className="mr-2 inline-block rounded-md bg-emerald-100 px-1.5 py-0.5 font-extrabold text-emerald-700">
+                                  {actionLabel}
+                                </span>
+                                <span className="font-bold text-slate-800">{title}</span>
+                                {activity.action === "update" ? (
+                                  <p className="mt-1 break-words text-slate-600">
+                                    Sebelum: {activity.before_data?.title || activity.before_data?.kegiatan || "-"}{beforeDetails ? ` · ${beforeDetails}` : ""}
+                                    <br />
+                                    Sesudah: {activity.after_data?.title || activity.after_data?.kegiatan || "-"}{afterDetails ? ` · ${afterDetails}` : ""}
+                                  </p>
+                                ) : (
+                                  <p className="mt-1 break-words text-slate-600">
+                                    {beforeDetails || afterDetails || "Detail jadwal tidak tersedia."}
+                                  </p>
+                                )}
+                                <p className="mt-1 text-slate-500">
+                                  {activity.actor_name || "Pengirim tidak diketahui"} · {activity.actor_phone || "Nomor WA tidak tersedia"}
+                                </p>
+                                <p className="text-slate-400">
+                                  {activity.created_at ? new Date(activity.created_at).toLocaleString("id-ID") : "-"}
+                                  {activity.source ? ` · ${activity.source}` : ""}
+                                </p>
+                              </div>
+                              {activity.action === "delete" && !activity.restored_at && (
+                                <button
+                                  type="button"
+                                  disabled={activityBusy}
+                                  onClick={() => handleRestoreActivity(activity.id)}
+                                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-2 font-bold text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-50"
+                                >
+                                  <RotateCcw size={14} />
+                                  {restoringActivityId === activity.id ? "Memulihkan..." : "Pulihkan"}
+                                </button>
+                              )}
+                              {activity.action === "delete" && activity.restored_at && (
+                                <span className="shrink-0 font-bold text-slate-400">Sudah dipulihkan</span>
+                              )}
+                              <button
+                                type="button"
+                                disabled={activityBusy}
+                                onClick={() => handleDeleteActivity(activity)}
+                                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-2 font-bold text-red-600 transition hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <Trash2 size={14} />
+                                {deletingActivityId === activity.id ? "Menghapus..." : "Hapus"}
+                              </button>
+                            </div>
+                          );
+                        })
                       )}
                     </div>
                   </div>

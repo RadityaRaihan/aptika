@@ -93,10 +93,37 @@ async function ensureSchedulesTableAndSeed() {
                 schedule_for VARCHAR(255) NULL DEFAULT 'Besok 07:00 WIB',
                 status VARCHAR(255) NOT NULL DEFAULT 'Terjadwal',
                 created_by_phone VARCHAR(64) NULL,
+                deleted_at TIMESTAMP NULL,
+                deleted_by_phone VARCHAR(64) NULL,
                 created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 INDEX idx_schedules_date (date),
                 INDEX idx_schedules_start_time (start_time)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        `);
+
+        const [deletedAtColumn] = await db.query("SHOW COLUMNS FROM schedules LIKE 'deleted_at'");
+        if (deletedAtColumn.length === 0) {
+            await db.query('ALTER TABLE schedules ADD COLUMN deleted_at TIMESTAMP NULL');
+        }
+        const [deletedByColumn] = await db.query("SHOW COLUMNS FROM schedules LIKE 'deleted_by_phone'");
+        if (deletedByColumn.length === 0) {
+            await db.query('ALTER TABLE schedules ADD COLUMN deleted_by_phone VARCHAR(64) NULL');
+        }
+        await db.query(`
+            CREATE TABLE IF NOT EXISTS wa_schedule_activity_logs (
+                id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                schedule_id BIGINT UNSIGNED NULL,
+                action VARCHAR(24) NOT NULL,
+                actor_phone VARCHAR(64) NULL,
+                actor_name VARCHAR(120) NULL,
+                source VARCHAR(120) NULL,
+                before_data JSON NULL,
+                after_data JSON NULL,
+                restored_at TIMESTAMP NULL,
+                created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_wa_schedule_activity_created (created_at),
+                INDEX idx_wa_schedule_activity_schedule (schedule_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         `);
 
@@ -286,20 +313,20 @@ function mapRowToScheduleItem(row) {
 }
 
 /**
- * Ambil daftar schedule dari database MySQL (diurutkan berdasarkan date ASC, start_time ASC)
+ * Ambil daftar schedule aktif dari database MySQL (diurutkan berdasarkan date ASC, start_time ASC)
  */
 async function getSchedulesFromDb(filters = {}) {
     await ensureSchedulesTableAndSeed();
     const { date, startDate, endDate } = filters;
 
-    let sql = 'SELECT * FROM schedules';
+    let sql = 'SELECT * FROM schedules WHERE deleted_at IS NULL';
     const params = [];
 
     if (date) {
-        sql += ' WHERE date = ?';
+        sql += ' AND date = ?';
         params.push(date);
     } else if (startDate && endDate) {
-        sql += ' WHERE date BETWEEN ? AND ?';
+        sql += ' AND date BETWEEN ? AND ?';
         params.push(startDate, endDate);
     }
 
@@ -307,6 +334,102 @@ async function getSchedulesFromDb(filters = {}) {
 
     const [rows] = await db.query(sql, params);
     return rows.map(mapRowToScheduleItem);
+}
+
+function parseActivityJson(value) {
+    if (!value) return null;
+    if (typeof value === 'object') return value;
+    try {
+        return JSON.parse(value);
+    } catch (err) {
+        console.error('[scheduleService] Gagal membaca snapshot activity log:', err.message);
+        return null;
+    }
+}
+
+async function recordScheduleActivity({ scheduleId, action, actorPhone, actorName, source, beforeData, afterData }) {
+    await db.query(
+        `INSERT INTO wa_schedule_activity_logs
+            (schedule_id, action, actor_phone, actor_name, source, before_data, after_data)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+            scheduleId || null,
+            action,
+            actorPhone || null,
+            actorName || null,
+            source || null,
+            beforeData ? JSON.stringify(beforeData) : null,
+            afterData ? JSON.stringify(afterData) : null,
+        ]
+    );
+}
+
+async function getScheduleActivityLogs(limit = 100) {
+    await ensureSchedulesTableAndSeed();
+    const safeLimit = Math.min(250, Math.max(1, Number.parseInt(limit, 10) || 100));
+    const [rows] = await db.query(
+        `SELECT id, schedule_id, action, actor_phone, actor_name, source,
+                before_data, after_data, restored_at, created_at
+         FROM wa_schedule_activity_logs
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
+        [safeLimit]
+    );
+    return rows.map((row) => ({
+        ...row,
+        before_data: parseActivityJson(row.before_data),
+        after_data: parseActivityJson(row.after_data),
+    }));
+}
+
+async function restoreScheduleFromActivity(activityId, actor = {}) {
+    await ensureSchedulesTableAndSeed();
+    const [rows] = await db.query(
+        `SELECT * FROM wa_schedule_activity_logs
+         WHERE id = ? AND action = 'delete' AND restored_at IS NULL
+         LIMIT 1`,
+        [activityId]
+    );
+    const deletion = rows[0];
+    if (!deletion) return { restored: false, error: 'Log penghapusan tidak ditemukan atau sudah dipulihkan.' };
+
+    const [result] = await db.query(
+        'UPDATE schedules SET deleted_at = NULL, deleted_by_phone = NULL WHERE id = ? AND deleted_at IS NOT NULL',
+        [deletion.schedule_id]
+    );
+    if (result.affectedRows !== 1) {
+        return { restored: false, error: 'Jadwal tidak ditemukan dalam status terhapus.' };
+    }
+
+    const [restoredRows] = await db.query('SELECT * FROM schedules WHERE id = ?', [deletion.schedule_id]);
+    const restoredSchedule = restoredRows[0] ? mapRowToScheduleItem(restoredRows[0]) : null;
+    await db.query('UPDATE wa_schedule_activity_logs SET restored_at = NOW() WHERE id = ?', [activityId]);
+    await recordScheduleActivity({
+        scheduleId: deletion.schedule_id,
+        action: 'restore',
+        actorPhone: actor.phone,
+        actorName: actor.name || 'Admin WA Bot',
+        source: actor.source || 'Dashboard WA Bot',
+        beforeData: parseActivityJson(deletion.before_data),
+        afterData: restoredSchedule,
+    });
+    return { restored: true, schedule: restoredSchedule };
+}
+
+async function deleteScheduleActivityLog(activityId) {
+    await ensureSchedulesTableAndSeed();
+    const id = Number(activityId);
+    if (!Number.isSafeInteger(id) || id < 1) {
+        return { deleted: false, reason: 'not_found', error: 'Catatan audit tidak ditemukan.' };
+    }
+
+    const [result] = await db.query(
+        'DELETE FROM wa_schedule_activity_logs WHERE id = ?',
+        [id]
+    );
+    if (result.affectedRows === 1) return { deleted: true };
+
+    return { deleted: false, reason: 'not_found', error: 'Catatan audit tidak ditemukan.' };
 }
 
 /**
@@ -328,6 +451,7 @@ async function addScheduleToDb({
     source,
     scheduleFor,
     created_by_phone,
+    actor_name,
 }) {
     await ensureSchedulesTableAndSeed();
 
@@ -375,15 +499,41 @@ async function addScheduleToDb({
     );
 
     const [inserted] = await db.query('SELECT * FROM schedules WHERE id = ?', [result.insertId]);
-    return inserted[0] ? mapRowToScheduleItem(inserted[0]) : null;
+    const created = inserted[0] ? mapRowToScheduleItem(inserted[0]) : null;
+    await recordScheduleActivity({
+        scheduleId: result.insertId,
+        action: 'create',
+        actorPhone: created_by_phone,
+        actorName: actor_name || sender,
+        source,
+        afterData: created,
+    });
+    return created;
 }
 
 /**
- * Hapus schedule berdasarkan ID dari tabel `schedules`
+ * Hapus schedule secara soft-delete dan catat aktivitas penghapusan
  */
-async function deleteScheduleFromDb(id) {
+async function deleteScheduleFromDb(id, actor = {}) {
     await ensureSchedulesTableAndSeed();
-    await db.query('DELETE FROM schedules WHERE id = ?', [id]);
+    const [rows] = await db.query('SELECT * FROM schedules WHERE id = ? AND deleted_at IS NULL', [id]);
+    if (rows[0]) {
+        const before = mapRowToScheduleItem(rows[0]);
+        const [result] = await db.query(
+            'UPDATE schedules SET deleted_at = NOW(), deleted_by_phone = ? WHERE id = ? AND deleted_at IS NULL',
+            [actor.phone || null, id]
+        );
+        if (result.affectedRows === 1) {
+            await recordScheduleActivity({
+                scheduleId: id,
+                action: 'delete',
+                actorPhone: actor.phone,
+                actorName: actor.name,
+                source: actor.source || 'Command WA',
+                beforeData: before,
+            });
+        }
+    }
     return await getSchedulesFromDb();
 }
 
@@ -393,9 +543,9 @@ async function deleteScheduleFromDb(id) {
 async function markSchedulesSentInDb(date = null) {
     await ensureSchedulesTableAndSeed();
     if (date) {
-        await db.query("UPDATE schedules SET status = 'Terkirim' WHERE date = ?", [date]);
+        await db.query("UPDATE schedules SET status = 'Terkirim' WHERE date = ? AND deleted_at IS NULL", [date]);
     } else {
-        await db.query("UPDATE schedules SET status = 'Terkirim'");
+        await db.query("UPDATE schedules SET status = 'Terkirim' WHERE deleted_at IS NULL");
     }
     return await getSchedulesFromDb();
 }
@@ -740,6 +890,13 @@ const AUTH_BAILEYS_DIR = path.join(__dirname, 'auth_info_baileys');
 
 // Penyimpanan sementara konfirmasi hapus per pengirim (key: senderPhoneOrJid -> { scheduleId, item, expiresAt })
 const pendingDeleteConfirmations = new Map();
+const DELETE_CONFIRMATION_YES = new Set(['ya', 'y', 'yes', 'yakin', 'lanjut', 'hapus', 'ok']);
+const DELETE_CONFIRMATION_NO = new Set(['batal', 'tidak', 'no', 'cancel', 'ga', 'gak']);
+
+function isDeleteConfirmationReply(text = '') {
+    const reply = String(text || '').trim().toLowerCase();
+    return DELETE_CONFIRMATION_YES.has(reply) || DELETE_CONFIRMATION_NO.has(reply);
+}
 
 /**
  * Normalisasi nomor WA ke format 62xxx
@@ -767,7 +924,7 @@ function resolveActualSenderIdentity(msg) {
     const remoteJid = msg?.key?.remoteJid || '';
     const isGroup = remoteJid.endsWith('@g.us');
     const rawSenderJid = isGroup
-        ? msg?.key?.participant || msg?.participant || remoteJid
+        ? (msg?.connectedAccountCommand ? msg?.connectedAccountJid : '') || msg?.key?.participant || msg?.participant || remoteJid
         : remoteJid;
 
     let senderLid = '';
@@ -995,7 +1152,7 @@ function parseFlexibleTimeInput(rawTimeStr = '', allowSelesai = false) {
 async function checkScheduleConflictInDb(dateYmd, startTime, endTime = null, excludeId = null) {
     await ensureSchedulesTableAndSeed();
     const [rows] = await db.query(
-        'SELECT * FROM schedules WHERE date = ? ORDER BY start_time ASC',
+        'SELECT * FROM schedules WHERE date = ? AND deleted_at IS NULL ORDER BY start_time ASC',
         [dateYmd]
     );
 
@@ -1024,9 +1181,12 @@ async function checkScheduleConflictInDb(dateYmd, startTime, endTime = null, exc
 /**
  * Update schedule berdasarkan ID di tabel `schedules`
  */
-async function updateScheduleInDb(id, updates = {}) {
+async function updateScheduleInDb(id, updates = {}, actor = {}) {
     await ensureSchedulesTableAndSeed();
-    const [existingRows] = await db.query('SELECT * FROM schedules WHERE id = ?', [id]);
+    const [existingRows] = await db.query(
+        'SELECT * FROM schedules WHERE id = ? AND deleted_at IS NULL',
+        [id]
+    );
     if (existingRows.length === 0) return null;
 
     const current = mapRowToScheduleItem(existingRows[0]);
@@ -1049,12 +1209,25 @@ async function updateScheduleInDb(id, updates = {}) {
     await db.query(
         `UPDATE schedules
          SET title = ?, date = ?, start_time = ?, end_time = ?, waktu_label = ?, location = ?, participants = ?, updated_at = NOW()
-         WHERE id = ?`,
+         WHERE id = ? AND deleted_at IS NULL`,
         [nextTitle, nextDate, nextStart, nextEnd, nextWaktuLabel, nextLoc, nextPeserta, id]
     );
 
-    const [updatedRows] = await db.query('SELECT * FROM schedules WHERE id = ?', [id]);
-    return updatedRows[0] ? mapRowToScheduleItem(updatedRows[0]) : null;
+    const [updatedRows] = await db.query(
+        'SELECT * FROM schedules WHERE id = ? AND deleted_at IS NULL',
+        [id]
+    );
+    const updated = updatedRows[0] ? mapRowToScheduleItem(updatedRows[0]) : null;
+    await recordScheduleActivity({
+        scheduleId: id,
+        action: 'update',
+        actorPhone: actor.phone,
+        actorName: actor.name,
+        source: actor.source || 'Command WA',
+        beforeData: current,
+        afterData: updated,
+    });
+    return updated;
 }
 
 /**
@@ -1068,7 +1241,7 @@ function isScheduleManagementCommand(text = '', senderKey = '') {
     if (senderKey && pendingDeleteConfirmations.has(senderKey)) {
         const pending = pendingDeleteConfirmations.get(senderKey);
         if (Date.now() <= pending.expiresAt) {
-            if (['ya', 'y', 'yes', 'yakin', 'lanjut', 'hapus', 'ok', 'batal', 'tidak', 'no', 'cancel', 'ga', 'gak'].includes(lower)) {
+            if (isDeleteConfirmationReply(lower)) {
                 return true;
             }
         } else {
@@ -1129,21 +1302,25 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         if (Date.now() > pending.expiresAt) {
             pendingDeleteConfirmations.delete(senderKey);
         } else {
-            if (['batal', 'tidak', 'no', 'cancel', 'ga', 'gak'].includes(lowerText)) {
+            if (DELETE_CONFIRMATION_NO.has(lowerText)) {
                 pendingDeleteConfirmations.delete(senderKey);
                 return `✅ Penghapusan jadwal *[ID: ${pending.scheduleId}] ${pending.item.kegiatan}* telah *dibatalkan*. Data jadwal tetap aman di database.`;
             }
 
-            if (['ya', 'y', 'yes', 'yakin', 'lanjut', 'hapus', 'ok'].includes(lowerText)) {
+            if (DELETE_CONFIRMATION_YES.has(lowerText)) {
                 pendingDeleteConfirmations.delete(senderKey);
-                await deleteScheduleFromDb(pending.scheduleId);
+                await deleteScheduleFromDb(pending.scheduleId, {
+                    phone: pending.actorPhone || senderPhone,
+                    name: pending.actorName || pushName,
+                    source: 'Command WA',
+                });
                 return (
                     `🗑️ *Jadwal Berhasil Dihapus!*\n\n` +
                     `• *ID Jadwal:* #${pending.scheduleId}\n` +
                     `• *Kegiatan:* ${pending.item.kegiatan}\n` +
                     `• *Tanggal:* ${formatIndoDateFromYmd(pending.item.date)}\n` +
                     `• *Waktu:* ${pending.item.waktu}\n\n` +
-                    `Jadwal tersebut sudah dihapus secara permanen dari database Aptika Tools.`
+                    `Jadwal disembunyikan dari daftar aktif dan tercatat di *Log Aktivitas WA*, sehingga admin masih dapat memulihkannya.`
                 );
             }
         }
@@ -1311,6 +1488,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             sender: `${pushName} (${authResult.role})`,
             source: 'Command WA (!jadwal)',
             created_by_phone: authResult.phone,
+            actor_name: pushName,
         });
 
         return (
@@ -1351,7 +1529,10 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         }
 
         await ensureSchedulesTableAndSeed();
-        const [existingRows] = await db.query('SELECT * FROM schedules WHERE id = ?', [scheduleId]);
+        const [existingRows] = await db.query(
+            'SELECT * FROM schedules WHERE id = ? AND deleted_at IS NULL',
+            [scheduleId]
+        );
         if (existingRows.length === 0) {
             return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`!jadwal list\` untuk melihat daftar ID yang tersedia.`;
         }
@@ -1425,7 +1606,11 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             );
         }
 
-        const updated = await updateScheduleInDb(scheduleId, updates);
+        const updated = await updateScheduleInDb(scheduleId, updates, {
+            phone: authResult.phone,
+            name: pushName,
+            source: 'Command WA',
+        });
         return (
             `✅ *Jadwal [ID: ${scheduleId}] Berhasil Diperbarui!*\n\n` +
             `🔧 *Perubahan:* ${changedFieldsLog.join(', ')}\n\n` +
@@ -1453,7 +1638,10 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         }
 
         await ensureSchedulesTableAndSeed();
-        const [existingRows] = await db.query('SELECT * FROM schedules WHERE id = ?', [scheduleId]);
+        const [existingRows] = await db.query(
+            'SELECT * FROM schedules WHERE id = ? AND deleted_at IS NULL',
+            [scheduleId]
+        );
         if (existingRows.length === 0) {
             return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`!jadwal list\` untuk mengecek ID yang tersedia.`;
         }
@@ -1462,6 +1650,8 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         pendingDeleteConfirmations.set(senderKey, {
             scheduleId,
             item: targetItem,
+            actorPhone: authResult.phone,
+            actorName: pushName,
             expiresAt: Date.now() + 90 * 1000, // Berlaku 90 detik
         });
 
@@ -1491,10 +1681,15 @@ module.exports = {
     parseScheduleIntent,
     answerScheduleQuery,
     isScheduleManagementCommand,
+    isDeleteConfirmationReply,
     handleScheduleManagementCommand,
     buildScheduleCommandHelpText,
     resolveActualSenderIdentity,
     normalizeWaPhone,
     getJakartaDateStr,
     formatIndoDateFromYmd,
+    getScheduleActivityLogs,
+    restoreScheduleFromActivity,
+    deleteScheduleActivityLog,
+    verifySenderAuthorization,
 };

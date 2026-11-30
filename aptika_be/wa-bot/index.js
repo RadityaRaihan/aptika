@@ -9,6 +9,7 @@ const {
     setAiConfig,
     getScheduleConfig,
     setScheduleConfig,
+    setGroupBotMode,
     getAutomations,
     addAutomation,
     deleteAutomation,
@@ -19,6 +20,7 @@ const {
     formatOfficialAgenda,
     getIndonesianDateLabel,
 } = require('./waHandler');
+const scheduleService = require('./scheduleService');
 const { initScheduledJobs, executeScheduledBroadcast } = require('./waCron');
 const { getSystemStatsSummary } = require('./aiService');
 
@@ -86,6 +88,51 @@ app.post('/api/wa/schedule-config', (req, res) => {
     res.json({ success: true, scheduleConfig: updated });
 });
 
+app.post('/api/wa/group-mode', (req, res) => {
+    const { mode } = req.body || {};
+    if (!['on', 'silent', 'off'].includes(mode)) {
+        return res.status(400).json({ success: false, error: 'Mode harus on, silent, atau off.' });
+    }
+    res.json({ success: true, mode: setGroupBotMode(mode) });
+});
+
+app.get('/api/wa/activity-logs', async (req, res) => {
+    try {
+        const activityLogs = await scheduleService.getScheduleActivityLogs(req.query.limit);
+        res.json({ success: true, activityLogs });
+    } catch (err) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+app.post('/api/wa/activity-logs/:id/restore', async (req, res) => {
+    try {
+        const result = await scheduleService.restoreScheduleFromActivity(req.params.id, {
+            phone: req.body?.actorPhone,
+            name: req.body?.actorName || 'Admin WA Bot',
+            source: 'Dashboard WA Bot',
+        });
+        if (!result.restored) {
+            return res.status(409).json({ success: false, error: result.error });
+        }
+        res.json({ success: true, schedule: result.schedule });
+    } catch (err) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
+app.delete('/api/wa/activity-logs/:id', async (req, res) => {
+    try {
+        const result = await scheduleService.deleteScheduleActivityLog(req.params.id);
+        if (!result.deleted) {
+            return res.status(404).json({ success: false, error: result.error });
+        }
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ success: false, error: err.message });
+    }
+});
+
 app.post('/api/wa/schedule-trigger', async (req, res) => {
     try {
         const result = await executeScheduledBroadcast(true);
@@ -148,6 +195,8 @@ app.post('/api/wa/agendas', async (req, res) => {
             sender: sender || 'Admin Web',
             source: source || 'Web Dashboard',
             scheduleFor,
+            created_by_phone: req.body.created_by_phone,
+            actor_name: sender || 'Admin Web',
         });
         const agendas = await getAgendas();
         res.json({
@@ -163,7 +212,11 @@ app.post('/api/wa/agendas', async (req, res) => {
 
 app.delete('/api/wa/agendas/:id', async (req, res) => {
     try {
-        const agendas = await deleteAgenda(req.params.id);
+        const agendas = await deleteAgenda(req.params.id, {
+            phone: req.body?.actorPhone,
+            name: req.body?.actorName || 'Admin WA Bot',
+            source: 'Dashboard WA Bot',
+        });
         res.json({
             success: true,
             agendas,

@@ -4,6 +4,11 @@ const path = require('path');
 const db = require('./db');
 const aiService = require('./aiService');
 const scheduleService = require('./scheduleService');
+const {
+    checkCommandRateLimit,
+    getCommandMuteStatus,
+    shouldRateLimitCommand,
+} = require('./commandRateLimiter');
 const { GEMINI_CONFIG } = require('./config/geminiPrompt');
 const { getBotState } = require('./waService');
 
@@ -27,6 +32,7 @@ const DEFAULT_SCHEDULE_CONFIG = {
     targetGroupName: 'Grup Koordinasi Bidang Aptika',
     includeSystemSummary: true,
     lastBroadcastAt: null,
+    groupBotMode: 'on',
 };
 
 // Default aturan jawaban manual (Automation)
@@ -103,6 +109,9 @@ function setScheduleConfig(updates = {}) {
         ...(typeof updates.includeSystemSummary === 'boolean'
             ? { includeSystemSummary: updates.includeSystemSummary }
             : {}),
+        ...(updates.groupBotMode === 'on' || updates.groupBotMode === 'silent' || updates.groupBotMode === 'off'
+            ? { groupBotMode: updates.groupBotMode }
+            : {}),
         ...(updates.lastBroadcastAt ? { lastBroadcastAt: updates.lastBroadcastAt } : {}),
     };
     saveJsonFile(SCHEDULE_CONFIG_FILE, next);
@@ -157,8 +166,19 @@ async function addAgenda(payload) {
     return await scheduleService.addScheduleToDb(payload);
 }
 
-async function deleteAgenda(id) {
-    return await scheduleService.deleteScheduleFromDb(id);
+async function deleteAgenda(id, actor = {}) {
+    return await scheduleService.deleteScheduleFromDb(id, actor);
+}
+
+function getGroupBotMode() {
+    return getScheduleConfig().groupBotMode || 'on';
+}
+
+function setGroupBotMode(mode) {
+    if (!['on', 'silent', 'off'].includes(mode)) {
+        throw new Error('Mode chatbot grup harus on, silent, atau off.');
+    }
+    return setScheduleConfig({ groupBotMode: mode }).groupBotMode;
 }
 
 async function markAgendasSent() {
@@ -368,7 +388,7 @@ function checkGroupAutoReplyTrigger(msg, rawText, botUser = null) {
 
 async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null) {
     if (!msg || !msg.key) return;
-    if (msg.key.fromMe) return; // Abaikan pesan dari bot sendiri (hindari loop)
+    if (msg.key.fromMe && !msg.connectedAccountCommand) return; // Abaikan echo dari pesan yang dikirim bot
 
     const senderJid = msg.key.remoteJid || '';
     if (!senderJid || senderJid === 'status@broadcast' || senderJid.endsWith('@broadcast')) return;
@@ -393,18 +413,67 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
     const { rawSenderJid, senderPhone, senderLid } = scheduleService.resolveActualSenderIdentity(msg);
     const actualSenderKey = senderPhone || senderLid || rawSenderJid || senderJid;
 
+    const isPendingScheduleAction = scheduleService.isScheduleManagementCommand(rawTextMessage, actualSenderKey);
+    const isDeleteConfirmation =
+        isPendingScheduleAction && scheduleService.isDeleteConfirmationReply(rawTextMessage);
+    if (!isWebChat) {
+        if (getCommandMuteStatus(actualSenderKey).muted) return;
+        if (shouldRateLimitCommand(rawTextMessage, isPendingScheduleAction, isDeleteConfirmation)) {
+            const rateLimit = checkCommandRateLimit(actualSenderKey);
+            if (!rateLimit.allowed) {
+                if (rateLimit.newlyMuted) {
+                    await sendSafeMessage(
+                        senderJid,
+                        '⛔ Nomor ini dibisukan selama 15 menit karena melewati batas perintah. Pesan chatbot dari nomor ini akan diabaikan sampai masa mute berakhir.',
+                        msg
+                    );
+                } else if (!rateLimit.muted) {
+                    await sendSafeMessage(
+                        senderJid,
+                        '⏳ Perintah terlalu cepat. Mohon tunggu 10 detik sebelum mengirim perintah berikutnya.',
+                        msg
+                    );
+                }
+                return;
+            }
+        }
+    }
+
     let textMessage = rawTextMessage;
 
     // FITUR 4: Jika di Grup WhatsApp, hanya balas jika:
     // (a) Bot di-mention/tag, (b) Diawali trigger (!bot, @aptika, !jadwal, dll), (c) Reply pesan bot,
     // ATAU pengirim sedang membalas "YA"/"BATAL" untuk konfirmasi hapus jadwalnya
     if (isGroup) {
+        const groupModeCommand = rawTextMessage.match(/^!bot\s+(on|silent|off)$/i);
+        if (groupModeCommand) {
+            const auth = await scheduleService.verifySenderAuthorization(msg, botUser);
+            if (!auth.authorized || auth.role !== 'admin') {
+                await sendSafeMessage(
+                    senderJid,
+                    auth.authorized
+                        ? '⛔ Hanya Admin WhatsApp yang dapat mengubah mode chatbot grup.'
+                        : auth.error,
+                    msg
+                );
+                return;
+            }
+            const mode = groupModeCommand[1].toLowerCase();
+            setGroupBotMode(mode);
+            await sendSafeMessage(senderJid, `✅ Mode chatbot grup sekarang *${mode.toUpperCase()}*.`, msg);
+            return;
+        }
+
+        const groupBotMode = getGroupBotMode();
+        if (groupBotMode === 'off') return;
+
         const isPendingConfirm = scheduleService.isScheduleManagementCommand(rawTextMessage, actualSenderKey);
         if (!isPendingConfirm) {
             const groupCheck = checkGroupAutoReplyTrigger(msg, rawTextMessage, botUser);
             if (!groupCheck.shouldReply) {
                 return; // Abaikan obrolan grup biasa agar tidak spam
             }
+            if (groupBotMode === 'silent' && groupCheck.reason === 'quote_bot') return;
             textMessage = groupCheck.cleanedText;
             console.log(`[Fitur 4 - Group Trigger Active] Grup=${senderJid} | Sender=${actualSenderKey} | Reason=${groupCheck.reason}`);
         }
@@ -451,6 +520,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
             source: isGroup ? 'Grup WhatsApp' : senderJid === 'floating-widget@aptika' ? 'Asisten Aptika Tools' : isWebChat ? 'Web Chat' : 'Chat Personal',
             scheduleFor: 'Besok 07:00 WIB',
             created_by_phone: actualSenderKey,
+            actor_name: pushName,
         });
 
         const idTag = created?.id ? `[ID: ${created.id}] ` : '';
@@ -504,8 +574,21 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
         return;
     }
 
-    // 5. Menu Utama
-    if (['halo', 'hai', 'menu', 'ping', '/help', 'bantuan'].includes(lowerText)) {
+    // 5. Balasan sapaan singkat
+    const normalizedGreeting = lowerText.replace(/[!?.]+$/g, '').trim();
+    if (/^(hai+|halo|helo|hello|hi|hey)(?:\s+(?:kak|kakak|min|admin|bot|semua))?$/.test(normalizedGreeting)) {
+        const greetingReplies = [
+            `Hai juga, *${pushName}*! 😄 Ada yang bisa aku bantu?`,
+            `Halo, *${pushName}*! 😊 Lagi butuh bantuan apa?`,
+            `Hai, *${pushName}*! Ada yang bisa kubantu hari ini?`,
+        ];
+        const reply = greetingReplies[Math.floor(Math.random() * greetingReplies.length)];
+        await sendSafeMessage(senderJid, reply, msg);
+        return;
+    }
+
+    // 6. Menu Utama
+    if (['menu', 'ping', '/help', 'bantuan'].includes(lowerText)) {
         const aiStatusText = aiConfig.enabled ? `AKTIF (${aiConfig.tone.toUpperCase()})` : 'NONAKTIF (OFF)';
         const reply =
             `Halo *${pushName}*! 👋\nSelamat datang di *Asisten AI & Bot WhatsApp Aptika Tools* Diskominfo Jabar.\nStatus Smart Chat AI: *${aiStatusText}*\n\n` +
@@ -515,6 +598,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
             `• \`!jadwal ubah <id> | <field>=<nilai>\`\n` +
             `• \`!jadwal hapus <id>\` — Hapus jadwal (dengan konfirmasi YA)\n` +
             `• \`/tambahagenda [detail]\` — Tambah agenda cepat\n\n` +
+            `👥 *Mode Chatbot Grup (khusus Admin WA):* \`!bot on\`, \`!bot silent\`, atau \`!bot off\`\n\n` +
             `📌 *Tanya Jawab AI & Data Database:*\n` +
             `• *jadwal hari ini* / *2 schedule pertama* / *schedule kedua aja*\n` +
             `• *ringkasan sistem* — Statistik lengkap seluruh modul\n` +
@@ -526,7 +610,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
         return;
     }
 
-    // 6. Baca Tabel 'magangs'
+    // 7. Baca Tabel 'magangs'
     if (lowerText === 'info magang' || lowerText === 'magang november') {
         try {
             if (lowerText.includes('november')) {
@@ -571,7 +655,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
         return;
     }
 
-    // 7. Jika Smart Chat AI Nonaktif, jalankan handler keyword dasar
+    // 8. Jika Smart Chat AI Nonaktif, jalankan handler keyword dasar
     if (!aiConfig.enabled) {
         if (
             lowerText.includes('pegawai') ||
@@ -604,7 +688,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
         return;
     }
 
-    // 8. Smart Chat AI (Aktif): menjawab seluruh pertanyaan seputar Aptika Tools secara dinamis dengan Gemini berbasis Database
+    // 9. Smart Chat AI (Aktif): menjawab seluruh pertanyaan seputar Aptika Tools secara dinamis dengan Gemini berbasis Database
     try {
         const aiReply = await aiService.handleAiQuery(textMessage, pushName, aiConfig.tone, contextModule, actualSenderKey);
         if (aiReply) {
@@ -636,6 +720,8 @@ module.exports = {
     getAgendas,
     addAgenda,
     deleteAgenda,
+    getGroupBotMode,
+    setGroupBotMode,
     markAgendasSent,
     formatOfficialAgenda,
     getIndonesianDateLabel,

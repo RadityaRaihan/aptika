@@ -2,6 +2,10 @@ const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = requi
 const pino = require('pino');
 const qrcodeTerminal = require('qrcode-terminal');
 const QRCode = require('qrcode');
+const {
+    rememberBotGeneratedMessage,
+    isConnectedAccountGroupCommand,
+} = require('./waCommandOrigin');
 
 let sock = null;
 let connectionStatus = 'disconnected'; // 'disconnected' | 'qr' | 'connected'
@@ -30,6 +34,7 @@ async function sendSafeMessage(jid, text, quotedMsg = null) {
 
     const options = quotedMsg ? { quoted: quotedMsg } : {};
     const result = await sock.sendMessage(jid, { text }, options);
+    rememberBotGeneratedMessage(result);
 
     let targetDisplay = jid;
     if (jid.endsWith('@g.us')) {
@@ -84,7 +89,14 @@ async function connectToWhatsApp(onMessageCallback) {
     sock.ev.on('messages.upsert', async (m) => {
         if (m.type && m.type !== 'notify') return;
         const msg = m.messages[0];
-        if (!msg || !msg.message || msg.key.fromMe) return;
+        if (!msg || !msg.message) return;
+
+        const connectedAccountCommand = isConnectedAccountGroupCommand(msg);
+        if (msg.key.fromMe && !connectedAccountCommand) return;
+        if (connectedAccountCommand) {
+            msg.connectedAccountCommand = true;
+            msg.connectedAccountJid = connectedUser?.id || sock?.user?.id || '';
+        }
 
         const senderJid = msg.key.remoteJid || '';
         // Abaikan pesan status/broadcast dan pesan sistem protokol grup

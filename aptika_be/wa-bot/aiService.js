@@ -152,7 +152,7 @@ async function getSystemStatsSummary() {
         perubahanItRows,
         spdRows,
     ] = await Promise.all([
-        safeQuery('SELECT id, title, date, start_time, end_time, waktu_label, location, participants, status FROM schedules ORDER BY date ASC, start_time ASC LIMIT 25'),
+        safeQuery('SELECT id, title, date, start_time, end_time, waktu_label, location, participants, status FROM schedules WHERE deleted_at IS NULL ORDER BY date ASC, start_time ASC LIMIT 25'),
         safeQuery('SELECT id, nama, nama_kampus, tgl_mulai_magang, tgl_selesai_magang, keterangan FROM magangs ORDER BY id DESC'),
         safeQuery('SELECT id, nama, nama_kampus, tgl_mulai_magang, tgl_selesai_magang FROM magangs WHERE CURDATE() BETWEEN tgl_mulai_magang AND tgl_selesai_magang'),
         safeQuery('SELECT id, nama, nip, pangkat, jabatan FROM pegawai ORDER BY id ASC'),
@@ -416,7 +416,12 @@ function buildDatabaseFallbackReply(contextObj, userMessage, pushName = 'Rekan A
     if (contextObj.isOutOfContext) {
         const cleanQ = (userMessage || '').trim();
         if (cleanQ.length <= 4) {
-            return `Halo *${pushName}*! 👋 Ada yang bisa aku bantu cek di database Aptika Tools hari ini? Kamu bisa tanya soal jadwal kegiatan, pegawai, anak magang, aset TI, atau surat ya 😊`;
+            const shortReplies = [
+                `Hai juga, *${pushName}*! 😄 Ada yang bisa aku bantu?`,
+                `Halo, *${pushName}*! 😊 Lagi butuh bantuan apa?`,
+                `Hai, *${pushName}*! Mau tanya atau cari info apa?`,
+            ];
+            return shortReplies[Math.floor(Math.random() * shortReplies.length)];
         }
         return `Maaf *${pushName}*, aku udah cek di database Aptika Tools tapi belum nemu informasi soal *"${cleanQ}"* nih 🙏 Aku cuma punya data seputar kegiatan/jadwal kantor, pegawai, anak magang, aset TI, dan surat menyurat Bidang Aptika.`;
     }
