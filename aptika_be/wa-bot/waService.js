@@ -1,4 +1,3 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const qrcodeTerminal = require('qrcode-terminal');
 const QRCode = require('qrcode');
@@ -51,11 +50,12 @@ async function sendSafeMessage(jid, text, quotedMsg = null) {
 }
 
 async function connectToWhatsApp(onMessageCallback) {
+    const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = await import('@whiskeysockets/baileys');
     const { state, saveCreds } = await useMultiFileAuthState('./auth_info_baileys');
 
     sock = makeWASocket({
         auth: state,
-        logger: pino({ level: 'silent' }),
+        logger: pino({ level: process.env.WA_LOG_LEVEL || 'warn' }),
         printQRInTerminal: false
     });
 
@@ -75,6 +75,9 @@ async function connectToWhatsApp(onMessageCallback) {
             connectedUser = null;
             connectionStatus = 'disconnected';
             const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+            console.warn(
+                `WhatsApp connection closed (status ${lastDisconnect?.error?.output?.statusCode || 'unknown'}): ${lastDisconnect?.error?.message || 'unknown reason'}`
+            );
             if (shouldReconnect) {
                 setTimeout(() => connectToWhatsApp(onMessageCallback), 3000);
             }

@@ -41,6 +41,12 @@ import {
   RotateCcw,
 } from "lucide-react";
 
+interface GroupItem {
+  id: string;
+  subject: string;
+  size?: number;
+}
+
 interface LogItem {
   id: number;
   time: string;
@@ -48,12 +54,6 @@ interface LogItem {
   sender: string;
   target: string;
   text: string;
-}
-
-interface GroupItem {
-  id: string;
-  subject: string;
-  size?: number;
 }
 
 interface AutomationRule {
@@ -1049,10 +1049,10 @@ export default function WaBotDashboardPage() {
                 <div>
                   <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
                     <QrCode size={20} className="text-emerald-600" />
-                    Koneksi Perangkat WhatsApp (Baileys)
+                    Koneksi Perangkat WhatsApp
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Tautkan nomor WhatsApp admin untuk mengaktifkan chat personal, grup, dan /tambahagenda
+                    Tautkan nomor WhatsApp admin untuk mengaktifkan chat personal, grup, dan /aptikabot /tambahagenda
                   </p>
                 </div>
                 {status === "connected" && (
@@ -1676,7 +1676,7 @@ export default function WaBotDashboardPage() {
                 </h3>
                 {sortedAgendas.length === 0 ? (
                   <p className="text-xs text-slate-400 italic py-4">
-                    Belum ada agenda tersimpan. Tambahkan melalui form di atas atau ketik <code>/tambahagenda</code> di grup WhatsApp / Web Chat.
+                    Belum ada agenda tersimpan. Tambahkan melalui form di atas, ketik <code>/aptikabot /tambahagenda</code> di WhatsApp, atau <code>/tambahagenda</code> di Web Chat.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -2121,39 +2121,6 @@ export default function WaBotDashboardPage() {
                   </div>
                 )}
 
-                {(activeMenu === "ringkasan" || activeMenu === "log") && (
-                  <div className="rounded-2xl border border-slate-100 bg-white/95 p-6 shadow-sm min-w-0">
-                    <h2 className="text-base font-extrabold text-slate-900 mb-3 flex items-center gap-2">
-                      <Activity size={16} className="text-emerald-600" /> Log Pesan WhatsApp Terbaru
-                    </h2>
-                    <div className="max-h-56 overflow-y-auto space-y-2 pr-1">
-                      {logs.length === 0 ? (
-                        <p className="text-xs text-slate-400 italic">Belum ada lalu lintas pesan WhatsApp.</p>
-                      ) : (
-                        logs.map((log) => (
-                          <div
-                            key={log.id}
-                            className="flex items-start justify-between gap-2 rounded-xl bg-slate-50 p-3 text-xs border border-slate-100 min-w-0"
-                          >
-                            <div className="min-w-0 flex-1 break-words">
-                              <span
-                                className={`mr-2 inline-block rounded-md px-1.5 py-0.5 font-extrabold ${log.direction === "IN"
-                                  ? "bg-blue-100 text-blue-700"
-                                  : "bg-emerald-100 text-emerald-700"
-                                  }`}
-                              >
-                                {log.direction === "IN" ? "MASUK" : "KELUAR"}
-                              </span>
-                              <span className="font-bold text-slate-700">{log.sender}: </span>
-                              <span className="text-slate-600">{log.text}</span>
-                            </div>
-                            <span className="text-slate-400 shrink-0 font-mono">{log.time}</span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                )}
                 {activeMenu === "log" && (
                   <div className="mt-5 rounded-2xl border border-slate-100 bg-white/95 p-6 shadow-sm min-w-0">
                     <div className="mb-3 flex items-center justify-between gap-3">

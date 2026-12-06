@@ -37,6 +37,7 @@ function isConnectedAccountGroupCommand(msg) {
     const text = extractText(msg);
     const isAgendaCommand =
         /^\/tambahagenda(?:\s|$)/i.test(text) ||
+        /^\/aptikabot(?:\s|$)/i.test(text) ||
         /^(?:!jadwal|\/jadwal|!schedule|\/schedule|!agenda)\s+(?:list|daftar|lihat|tampil|cek|tambah|add|create|buat|baru|ubah|edit|update|ganti|hapus|delete|del|remove|batal)\b/i.test(text) ||
         /^(?:\/hapusagenda|!hapusagenda|\/ubahagenda|!ubahagenda|\/editagenda|!editagenda)\b/i.test(text) ||
         /^(?:ya|y|yes|yakin|lanjut|hapus|ok|batal|tidak|no|cancel|ga|gak)$/i.test(text);

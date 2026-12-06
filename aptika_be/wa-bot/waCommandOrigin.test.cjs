@@ -25,6 +25,7 @@ test('allows all schedule CRUD and group-mode commands sent by the connected acc
         ['list', '!jadwal list'],
         ['update', '!jadwal ubah 12 | lokasi=RR'],
         ['delete', '!jadwal hapus 12'],
+        ['unified assistant command', '/aptikabot info magang'],
         ['confirm', 'YA'],
         ['cancel', 'BATAL'],
     ]) {

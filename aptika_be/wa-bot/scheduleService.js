@@ -1263,26 +1263,26 @@ function buildScheduleCommandHelpText() {
     return (
         `📋 *PANDUAN MANAJEMEN JADWAL / SCHEDULE (VIA WHATSAPP)*\n\n` +
         `1️⃣ *Lihat Daftar Jadwal & ID:*\n` +
-        `• \`!jadwal list\` _(jadwal hari ini + ID)_\n` +
-        `• \`!jadwal list besok\`\n` +
-        `• \`!jadwal list semua\`\n` +
-        `• \`!jadwal list 2026-11-26\`\n\n` +
+        `• \`/jadwal list\` _(jadwal hari ini + ID)_\n` +
+        `• \`/jadwal list besok\`\n` +
+        `• \`/jadwal list semua\`\n` +
+        `• \`/jadwal list 2026-11-26\`\n\n` +
         `2️⃣ *Tambah Jadwal Baru:*\n` +
-        `Format: \`!jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi> | <peserta (opsional)>\`\n` +
+        `Format: \`/jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi> | <peserta (opsional)>\`\n` +
         `Contoh:\n` +
-        `• \`!jadwal tambah Rapat Evaluasi SPBE | hari ini | 14:00 | 15:30 | RR Bidang Aptika | Tim SPBE\`\n` +
-        `• \`!jadwal tambah Desk Aplikasi Dishut | 2026-11-26 | 09:00 | 11:00 | Aula Lt. 2\`\n\n` +
+        `• \`/jadwal tambah Rapat Evaluasi SPBE | hari ini | 14:00 | 15:30 | RR Bidang Aptika | Tim SPBE\`\n` +
+        `• \`/jadwal tambah Desk Aplikasi Dishut | 2026-11-26 | 09:00 | 11:00 | Aula Lt. 2\`\n\n` +
         `3️⃣ *Ubah / Edit Jadwal:*\n` +
-        `Format: \`!jadwal ubah <id> | <field>=<nilai>\`\n` +
+        `Format: \`/jadwal ubah <id> | <field>=<nilai>\`\n` +
         `_(Field: judul, tanggal, mulai, selesai, lokasi, peserta)_\n` +
         `Contoh:\n` +
-        `• \`!jadwal ubah 2 | lokasi=Ruang Command Center\`\n` +
-        `• \`!jadwal ubah 2 | mulai=10:30 | selesai=12:00\`\n` +
-        `• \`!jadwal ubah 2 | judul=Rapat Pentest SMKI | peserta=Tim Keamanan\`\n\n` +
+        `• \`/jadwal ubah 2 | lokasi=Ruang Command Center\`\n` +
+        `• \`/jadwal ubah 2 | mulai=10:30 | selesai=12:00\`\n` +
+        `• \`/jadwal ubah 2 | judul=Rapat Pentest SMKI | peserta=Tim Keamanan\`\n\n` +
         `4️⃣ *Hapus Jadwal (dengan Konfirmasi):*\n` +
-        `Format: \`!jadwal hapus <id>\`\n` +
+        `Format: \`/jadwal hapus <id>\`\n` +
         `Contoh:\n` +
-        `• \`!jadwal hapus 3\` _(lalu balas *YA* untuk konfirmasi)_`
+        `• \`/jadwal hapus 3\` _(lalu balas *YA* untuk konfirmasi)_`
     );
 }
 
@@ -1378,7 +1378,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             return (
                 `📅 *Daftar Jadwal — ${filterLabel}*\n\n` +
                 `Belum ada jadwal yang tercatat untuk periode ini.\n` +
-                `Ketik \`!jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi>\` untuk menambahkan.`
+                `Ketik \`/jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi>\` untuk menambahkan.`
             );
         }
 
@@ -1394,7 +1394,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             `📋 *DAFTAR JADWAL APTIKA TOOLS*\n` +
             `Periode: *${filterLabel}* (Total: *${items.length} jadwal*)\n\n` +
             `${formattedList}\n\n` +
-            `💡 _Gunakan nomor *[ID: ...]* di atas untuk mengubah (\`!jadwal ubah <id> | ...\`) atau menghapus (\`!jadwal hapus <id>\`)._`
+            `💡 _Gunakan nomor *[ID: ...]* di atas untuk mengubah (\`/jadwal ubah <id> | ...\`) atau menghapus (\`/jadwal hapus <id>\`)._`
         );
     }
 
@@ -1413,13 +1413,13 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
     if (['tambah', 'add', 'create', 'buat', 'baru'].includes(subCommand)) {
         if (!argText || !argText.includes('|')) {
             return (
-                `⚠️ *Format \`!jadwal tambah\` belum lengkap.*\n\n` +
+                `⚠️ *Format \`/jadwal tambah\` belum lengkap.*\n\n` +
                 `Gunakan format:\n` +
-                `\`!jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi>\`\n\n` +
+                `\`/jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi>\`\n\n` +
                 `*Contoh 1 (Tanggal Spesifik):*\n` +
-                `\`!jadwal tambah Rapat Koordinasi SPBE | 2026-11-26 | 09:00 | 11:00 | RR Bidang Aptika\`\n\n` +
+                `\`/jadwal tambah Rapat Koordinasi SPBE | 2026-11-26 | 09:00 | 11:00 | RR Bidang Aptika\`\n\n` +
                 `*Contoh 2 (Hari Ini / Besok + Peserta):*\n` +
-                `\`!jadwal tambah Evaluasi Pentest Aplikasi | hari ini | 14:00 | 15:30 | Command Center | Tim SMKI\``
+                `\`/jadwal tambah Evaluasi Pentest Aplikasi | hari ini | 14:00 | 15:30 | Command Center | Tim SMKI\``
             );
         }
 
@@ -1428,7 +1428,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             return (
                 `⚠️ *Jumlah kolom kurang!* Pastikan minimal ada *Judul | Tanggal | Jam Mulai | Jam Selesai | Lokasi* yang dipisahkan tanda \`|\`.\n\n` +
                 `Contoh:\n` +
-                `\`!jadwal tambah Rapat Koordinasi SPBE | besok | 09:00 | 11:00 | RR Bidang Aptika\``
+                `\`/jadwal tambah Rapat Koordinasi SPBE | besok | 09:00 | 11:00 | RR Bidang Aptika\``
             );
         }
 
@@ -1466,7 +1466,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
                 `• *[ID: ${conflict.id}] ${conflict.kegiatan}*\n` +
                 `• Waktu: *${conflict.waktu}*\n` +
                 `• Lokasi: ${conflict.lokasi || '-'}\n\n` +
-                `Silakan pilih jam lain atau ubah jadwal tersebut dengan \`!jadwal ubah ${conflict.id} | mulai=...\`.`
+                `Silakan pilih jam lain atau ubah jadwal tersebut dengan \`/jadwal ubah ${conflict.id} | mulai=...\`.`
             );
         }
 
@@ -1486,7 +1486,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             location: formattedLocation,
             participants: rawPeserta || 'Tim Aptika',
             sender: `${pushName} (${authResult.role})`,
-            source: 'Command WA (!jadwal)',
+            source: 'Command WA (/jadwal)',
             created_by_phone: authResult.phone,
             actor_name: pushName,
         });
@@ -1510,14 +1510,14 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
     if (['ubah', 'edit', 'update', 'ganti'].includes(subCommand)) {
         if (!argText || !argText.includes('|')) {
             return (
-                `⚠️ *Format \`!jadwal ubah\` belum lengkap.*\n\n` +
+                `⚠️ *Format \`/jadwal ubah\` belum lengkap.*\n\n` +
                 `Gunakan format:\n` +
-                `\`!jadwal ubah <id> | <field>=<nilai>\`\n` +
+                `\`/jadwal ubah <id> | <field>=<nilai>\`\n` +
                 `_(Field yang tersedia: \`judul\`, \`tanggal\`, \`mulai\`, \`selesai\`, \`lokasi\`, \`peserta\`)_\n\n` +
                 `*Contoh:*\n` +
-                `• \`!jadwal ubah 2 | lokasi=Ruang Command Center\`\n` +
-                `• \`!jadwal ubah 2 | mulai=10:30 | selesai=12:00\`\n` +
-                `• \`!jadwal ubah 2 | judul=Rapat Evaluasi SMKI | tanggal=besok\``
+                `• \`/jadwal ubah 2 | lokasi=Ruang Command Center\`\n` +
+                `• \`/jadwal ubah 2 | mulai=10:30 | selesai=12:00\`\n` +
+                `• \`/jadwal ubah 2 | judul=Rapat Evaluasi SMKI | tanggal=besok\``
             );
         }
 
@@ -1525,7 +1525,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         const scheduleId = parseInt(parts[0].replace(/[^0-9]/g, ''), 10);
 
         if (!scheduleId) {
-            return `⚠️ *ID Jadwal tidak valid.* Ketik \`!jadwal list\` terlebih dahulu untuk melihat nomor \`[ID: ...]\` jadwal.`;
+            return `⚠️ *ID Jadwal tidak valid.* Ketik \`/jadwal list\` terlebih dahulu untuk melihat nomor \`[ID: ...]\` jadwal.`;
         }
 
         await ensureSchedulesTableAndSeed();
@@ -1534,7 +1534,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             [scheduleId]
         );
         if (existingRows.length === 0) {
-            return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`!jadwal list\` untuk melihat daftar ID yang tersedia.`;
+            return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`/jadwal list\` untuk melihat daftar ID yang tersedia.`;
         }
 
         const currentItem = mapRowToScheduleItem(existingRows[0]);
@@ -1632,8 +1632,8 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         if (!scheduleId) {
             return (
                 `⚠️ *Masukkan ID jadwal yang ingin dihapus.*\n` +
-                `Contoh: \`!jadwal hapus 2\`\n\n` +
-                `_(Ketik \`!jadwal list\` untuk melihat nomor ID jadwal)_`
+                `Contoh: \`/jadwal hapus 2\`\n\n` +
+                `_(Ketik \`/jadwal list\` untuk melihat nomor ID jadwal)_`
             );
         }
 
@@ -1643,7 +1643,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             [scheduleId]
         );
         if (existingRows.length === 0) {
-            return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`!jadwal list\` untuk mengecek ID yang tersedia.`;
+            return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`/jadwal list\` untuk mengecek ID yang tersedia.`;
         }
 
         const targetItem = mapRowToScheduleItem(existingRows[0]);

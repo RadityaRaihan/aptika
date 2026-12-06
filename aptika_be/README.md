@@ -89,7 +89,19 @@ Docker Compose menyediakan tiga service utama:
 - **db** - MySQL 8.0
 - **nginx** - Web server untuk meneruskan request ke PHP-FPM
 
-### 1. Build dan Jalankan Container
+### 1. Pastikan Application Key Tersedia
+
+Docker Compose membaca `APP_KEY` dari `.env` pada host. Jika nilainya masih kosong, buat key dan simpan ke file `.env` sebelum menjalankan backend:
+
+```powershell
+docker compose run --build --rm --no-deps `
+  --volume "${PWD}\.env:/var/www/.env" `
+  --entrypoint php backend artisan key:generate --force
+```
+
+Jalankan perintah dari folder backend (`aptika_be`). Key tidak perlu dibuat ulang jika sudah tersedia.
+
+### 2. Build dan Jalankan Container
 
 Jalankan perintah berikut dari root project:
 
@@ -102,16 +114,6 @@ Untuk memastikan seluruh container berjalan:
 ```bash
 docker compose ps
 ```
-
-### 2. Generate Application Key
-
-Jika `APP_KEY` belum tersedia pada `.env`, jalankan:
-
-```bash
-docker compose exec backend php artisan key:generate
-```
-
-Jika `APP_KEY` sudah tersedia dan aplikasi dapat berjalan normal, langkah ini tidak perlu dilakukan kembali.
 
 ### 3. Jalankan Migrasi Database
 
@@ -693,7 +695,9 @@ php artisan key:generate
 Dengan Docker:
 
 ```bash
-docker compose exec backend php artisan key:generate
+docker compose run --build --rm --no-deps `
+  --volume "${PWD}\.env:/var/www/.env" `
+  --entrypoint php backend artisan key:generate --force
 ```
 
 ## Status Project

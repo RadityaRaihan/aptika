@@ -312,7 +312,7 @@ app.post('/api/wa/web-chat', async (req, res) => {
         const { text, message, pushName, sender, participant, mentionedJid, quotedParticipant, contextModule, source } = req.body;
         const incomingText = text || message || '';
         let botReply =
-            'Maaf, kata kunci belum dikenali. Coba ketik: *menu*, *!jadwal list*, *ringkasan sistem*, *agenda hari ini*, *info magang*, *daftar aset*, *info pegawai*, *info surat*, atau */tambahagenda [detail]*.';
+            'Maaf, kata kunci belum dikenali. Coba ketik: *menu*, */jadwal list*, *ringkasan sistem*, *agenda hari ini*, *info magang*, *daftar aset*, *info pegawai*, *info surat*, atau */tambahagenda [detail]*.';
 
         const fakeMsg = {
             key: {

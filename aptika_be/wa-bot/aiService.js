@@ -88,7 +88,7 @@ async function callGeminiWithGrounding({ pushName, userMessage, dbContextText, t
         ...(GEMINI_CONFIG.fallbackModels || []).filter((m) => m !== primaryModel),
     ];
 
-    const fullPrompt = buildGroundedPrompt({
+    const groundedPrompt = buildGroundedPrompt({
         pushName,
         userMessage,
         dbContextText,
@@ -102,9 +102,10 @@ async function callGeminiWithGrounding({ pushName, userMessage, dbContextText, t
             const response = await Promise.race([
                 client.models.generateContent({
                     model: modelName,
-                    contents: [{ role: 'user', parts: [{ text: fullPrompt }] }],
+                    contents: [{ role: 'user', parts: [{ text: groundedPrompt.userPrompt }] }],
                     config: {
                         temperature: GEMINI_CONFIG.temperature,
+                        systemInstruction: groundedPrompt.systemInstruction,
                     },
                 }),
                 new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini Response Timeout 9s')), 9000)),
