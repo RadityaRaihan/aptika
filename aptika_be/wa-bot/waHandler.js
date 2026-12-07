@@ -9,7 +9,6 @@ const {
     getCommandMuteStatus,
     shouldRateLimitCommand,
 } = require('./commandRateLimiter');
-const { GEMINI_CONFIG } = require('./config/geminiPrompt');
 const { getBotState } = require('./waService');
 
 // File penyimpanan lokal untuk Automation Manual, Agenda Scheduling, & Konfigurasi Cron
@@ -197,23 +196,10 @@ function formatOfficialAgenda(agendas, customDateLabel) {
     );
 
     const body = sorted
-        .map((item, idx) => {
-            const lines = [`${idx + 1}.\t${item.waktu}`, item.kegiatan];
-            if (item.lokasi) lines.push(item.lokasi);
-            lines.push(`(${item.peserta || 'Tim Aptika'})`);
-            return lines.join('\n');
-        })
+        .map((item, idx) => scheduleService.formatSingleScheduleItem(item, idx + 1))
         .join('\n\n');
 
-    const nextNumber = sorted.length + 1;
-
-    return (
-        `Agenda Bidang Aptika \n` +
-        `${dateLabel}\n\n` +
-        `${body}\n\n` +
-        `${nextNumber}.\t\n\n` +
-        `#Aptika, Maju Kolaborasi Hebat 💪`
-    );
+    return `Agenda Bidang Aptika\n${dateLabel}\n\n${body}`;
 }
 
 // Smart Parser: Pecah ketikan /tambahagenda menjadi { waktu, kegiatan, lokasi, peserta }
@@ -277,118 +263,50 @@ async function parseAgendaInput(rawText) {
     };
 }
 
-async function buildSmartAgendaReply(pushName, agendaPreview) {
-    const tone = aiConfig.tone;
+function extractQuotedMessageText(msg) {
+    const unwrapMessage = (content) => {
+        let current = content;
+        while (current) {
+            const nestedMessage =
+                current.ephemeralMessage?.message ||
+                current.viewOnceMessage?.message ||
+                current.viewOnceMessageV2?.message;
+            if (!nestedMessage) break;
+            current = nestedMessage;
+        }
+        return current || {};
+    };
 
-    if (!aiConfig.enabled) {
-        return `Agenda dari *${pushName}* berhasil disimpan:\n\n${agendaPreview}\n\nStatus: Terjadwal untuk dibagikan otomatis.`;
-    }
+    const message = unwrapMessage(msg?.message);
+    const contextInfo = [
+        message.extendedTextMessage?.contextInfo,
+        message.imageMessage?.contextInfo,
+        message.videoMessage?.contextInfo,
+        message.documentMessage?.contextInfo,
+    ].find((context) => context?.quotedMessage);
+    if (!contextInfo) return '';
 
-    const ramahPool = [
-        `Oke banget nih agendanya, *${pushName}*! Sudah saya save ya:\n\n${agendaPreview}\n\nSiap dibagikan otomatis sesuai jadwal!`,
-        `Siap *${pushName}*, agenda sudah aman tersimpan di sistem:\n\n${agendaPreview}\n\nNanti langsung saya bantu share ke grup pas waktunya ya.`,
-        `Mantap *${pushName}*, catatan agendanya sudah masuk!\n\n${agendaPreview}\n\nTenang saja, jadwal posting otomatis sudah aktif.`,
-    ];
-
-    const formalPool = [
-        `Baik *${pushName}*, agenda telah berhasil kami simpan ke dalam sistem:\n\n${agendaPreview}\n\nAgenda ini akan dibagikan secara otomatis sesuai jadwal yang ditentukan.`,
-        `Terima kasih *${pushName}*. Data agenda berikut telah tercatat:\n\n${agendaPreview}\n\nSistem penjadwalan otomatis akan meneruskannya kepada anggota grup.`,
-    ];
-
-    const pool = tone === 'ramah' ? ramahPool : formalPool;
-    return pool[Math.floor(Math.random() * pool.length)];
+    const quotedMessage = unwrapMessage(contextInfo.quotedMessage);
+    return String(
+        quotedMessage.conversation ||
+            quotedMessage.extendedTextMessage?.text ||
+            quotedMessage.imageMessage?.caption ||
+            quotedMessage.videoMessage?.caption ||
+            quotedMessage.documentMessage?.caption ||
+            ''
+    ).trim();
 }
 
 /**
- * FITUR 4: Cek apakah pesan di Grup WhatsApp memenuhi syarat untuk dibalas oleh Bot:
- * (a) Bot di-mention / di-tag (@nomor_bot atau @lid_bot)
- * (b) Pesan diawali trigger tertentu (misal "!bot", "@aptika", "!jadwal", "/tambahagenda", "/agenda")
- * (c) Pesan membalas (reply/quote) pesan milik Bot
+ * Balas pesan grup hanya jika memakai prefix, trigger resmi, atau mention bot.
  */
-function checkGroupAutoReplyTrigger(msg, rawText, botUser = null) {
-    const groupCfg = GEMINI_CONFIG.groupAutoReply || {
-        enabled: true,
-        replyOnMention: true,
-        replyOnQuoteBot: true,
-        triggers: ['!bot', '@aptika', 'bot aptika', '!jadwal', '/tambahagenda', '/agenda', '!idgrup', '/aptikabot'],
-    };
-
-    if (!groupCfg.enabled) {
-        return { shouldReply: false, cleanedText: rawText };
-    }
-
+function checkGroupAutoReplyTrigger(_msg, rawText) {
     const clean = String(rawText || '').trim();
-    if (!/^\/aptikabot(?:\s|$)/i.test(clean)) {
-        return { shouldReply: false, cleanedText: clean };
+    if (/^\/aptikabot(?:\s|$)/i.test(clean)) {
+        return { shouldReply: true, reason: 'trigger:/aptikabot', cleanedText: clean };
     }
 
-    const lower = clean.toLowerCase();
-    const contextInfo = msg?.message?.extendedTextMessage?.contextInfo || {};
-    const mentionedJids = Array.isArray(contextInfo.mentionedJid) ? contextInfo.mentionedJid : [];
-    const quotedParticipant = contextInfo.participant || '';
-
-    const botPhone = botUser?.id ? scheduleService.normalizeWaPhone(botUser.id) : '';
-    const botLid = botUser?.lid ? String(botUser.lid).split('@')[0].split(':')[0] : '';
-
-    // 1. Cek apakah diawali trigger konfigurasi (!bot, @aptika, !jadwal, /tambahagenda, dll.)
-    const triggers = [...new Set(groupCfg.triggers)].filter((trigger) => trigger.toLowerCase() !== '/aptikabot');
-    for (const trig of triggers) {
-        if (lower === trig || lower.startsWith(trig + ' ') || lower.startsWith(trig + '\n') || lower.startsWith(trig + ':')) {
-            // Jangan hapus prefix jika itu command manajemen (!jadwal, /tambahagenda, /agenda, !idgrup)
-            if (/^(!jadwal|\/jadwal|!schedule|\/schedule|\/tambahagenda|\/agenda|!idgrup|!idgroup|\/hapusagenda|\/ubahagenda|\/aptikabot)/i.test(trig)) {
-                return { shouldReply: true, reason: `trigger:${trig}`, cleanedText: clean };
-            }
-            // Jika trigger panggilan bot seperti "!bot jadwal hari ini" atau "@aptika siapa kabid", bersihkan prefixnya
-            const stripped = clean.slice(trig.length).replace(/^[:,\s-]+/, '').trim();
-            return {
-                shouldReply: true,
-                reason: `trigger:${trig}`,
-                cleanedText: stripped || 'menu',
-            };
-        }
-    }
-
-    // 2. Cek apakah Bot di-mention / di-tag di dalam pesan grup
-    if (groupCfg.replyOnMention && mentionedJids.length > 0) {
-        const isBotMentioned = mentionedJids.some((jid) => {
-            const jidPhone = scheduleService.normalizeWaPhone(jid);
-            const jidLid = String(jid).split('@')[0].split(':')[0];
-            return (
-                (botPhone && jidPhone === botPhone) ||
-                (botLid && jidLid === botLid) ||
-                (!botPhone && !botLid) // Saat simulasi test grup tanpa koneksi WA aktif
-            );
-        });
-
-        if (isBotMentioned) {
-            const stripped = clean.replace(/@[0-9a-zA-Z_-]+/g, '').trim();
-            return {
-                shouldReply: true,
-                reason: 'mention',
-                cleanedText: stripped || 'menu',
-            };
-        }
-    }
-
-    // 3. Cek apakah user membalas (reply/quote) pesan dari Bot
-    if (groupCfg.replyOnQuoteBot && quotedParticipant) {
-        const qPhone = scheduleService.normalizeWaPhone(quotedParticipant);
-        const qLid = String(quotedParticipant).split('@')[0].split(':')[0];
-        const isQuotingBot =
-            (botPhone && qPhone === botPhone) ||
-            (botLid && qLid === botLid) ||
-            quotedParticipant === 'bot@aptika';
-
-        if (isQuotingBot) {
-            return {
-                shouldReply: true,
-                reason: 'quote_bot',
-                cleanedText: clean,
-            };
-        }
-    }
-
-    return { shouldReply: true, reason: 'trigger:/aptikabot', cleanedText: clean };
+    return { shouldReply: false, cleanedText: clean };
 }
 
 async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null) {
@@ -414,8 +332,9 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
 
     if (!rawTextMessage) return;
 
+    const quotedText = extractQuotedMessageText(msg);
+    const hasAptikaPrefix = /^\/aptikabot(?:\s|$)/i.test(rawTextMessage);
     const aptikaBotCommand = rawTextMessage.match(/^\/aptikabot(?:\s+([\s\S]*))?$/i);
-    if (!isWebChat && !aptikaBotCommand) return;
     let textMessage = aptikaBotCommand
         ? aptikaBotCommand[1]?.trim() || 'menu'
         : rawTextMessage;
@@ -427,6 +346,27 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
     const isPendingScheduleAction = scheduleService.isScheduleManagementCommand(textMessage, actualSenderKey);
     const isDeleteConfirmation =
         isPendingScheduleAction && scheduleService.isDeleteConfirmationReply(textMessage);
+    const groupTriggerCheck = isGroup
+        ? checkGroupAutoReplyTrigger(msg, rawTextMessage, botUser)
+        : null;
+    if (
+        !isWebChat &&
+        !hasAptikaPrefix &&
+        !(isPendingScheduleAction && isDeleteConfirmation)
+    ) {
+        return;
+    }
+    if (
+        quotedText &&
+        !hasAptikaPrefix &&
+        !isPendingScheduleAction &&
+        !isWebChat &&
+        !groupTriggerCheck?.shouldReply
+    ) {
+        return;
+    }
+    if (isGroup && !isPendingScheduleAction && !groupTriggerCheck.shouldReply) return;
+
     if (!isWebChat) {
         if (getCommandMuteStatus(actualSenderKey).muted) return;
         if (shouldRateLimitCommand(textMessage, isPendingScheduleAction, isDeleteConfirmation)) {
@@ -477,14 +417,12 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
 
         const isPendingConfirm = scheduleService.isScheduleManagementCommand(textMessage, actualSenderKey);
         if (!isPendingConfirm) {
-            const groupCheck = checkGroupAutoReplyTrigger(msg, rawTextMessage, botUser);
+            const groupCheck = groupTriggerCheck;
             if (!groupCheck.shouldReply) {
                 return; // Abaikan obrolan grup biasa agar tidak spam
             }
-            if (groupBotMode === 'silent' && groupCheck.reason === 'quote_bot') return;
-            if (groupCheck.reason === 'mention') {
-                const cleanedWrapper = groupCheck.cleanedText.match(/^\/aptikabot(?:\s+([\s\S]*))?$/i);
-                textMessage = cleanedWrapper?.[1]?.trim() || 'menu';
+            if (!hasAptikaPrefix && groupCheck.cleanedText !== rawTextMessage) {
+                textMessage = groupCheck.cleanedText || 'menu';
             }
             console.log(`[Fitur 4 - Group Trigger Active] Grup=${senderJid} | Sender=${actualSenderKey} | Reason=${groupCheck.reason}`);
         }
@@ -492,6 +430,148 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
 
     const lowerText = textMessage.toLowerCase();
     console.log(`[Pesan Masuk] ${pushName} (${isGroup ? `Grup ${senderJid} / Pengirim ${actualSenderKey}` : senderJid}): ${textMessage}`);
+
+    if (/^(hai|halo|hi|hey)(?:\s+(?:kak|kakak|semua))?[!.?]*$/i.test(textMessage)) {
+        await sendSafeMessage(senderJid, `Hai juga, *${pushName}*! Ada yang bisa saya bantu?`, msg);
+        return;
+    }
+
+    const hasExplicitScheduleCommand =
+        /^(!jadwal|\/jadwal|!schedule|\/schedule|\/tambahagenda|\/hapusagenda|\/ubahagenda|\/editagenda|\/agenda)\b/i.test(
+            textMessage
+        );
+    const isMenuCommand = ['menu', 'ping', '/help', 'help', 'bantuan'].includes(lowerText);
+    if (
+        aptikaBotCommand &&
+        !isMenuCommand &&
+        !quotedText &&
+        !hasExplicitScheduleCommand &&
+        !scheduleService.isScheduleManagementCommand(textMessage, actualSenderKey)
+    ) {
+        try {
+            let activeSchedules = [];
+            try {
+                activeSchedules = await scheduleService.getSchedulesFromDb();
+            } catch (err) {
+                console.error('[AI Schedule Context Error]:', err.message);
+            }
+            const intent = await aiService.interpretScheduleIntent(
+                textMessage,
+                activeSchedules,
+                actualSenderKey
+            );
+
+            if (intent && intent.intent !== 'none') {
+                if (intent.intent === 'schedule_query') {
+                    const scheduleReply = await scheduleService.answerScheduleQuery(
+                        intent.queryText || textMessage,
+                        pushName,
+                        aiConfig.tone,
+                        actualSenderKey
+                    );
+                    await sendSafeMessage(senderJid, scheduleReply, msg);
+                    return;
+                }
+
+                if (intent.intent === 'create' || intent.intent === 'update' || intent.intent === 'delete') {
+                    const clarification = String(intent.clarification || '').trim().slice(0, 500);
+                    const replyForMissingDetails =
+                        'Saya bisa membantu mengelola agenda. Mohon lengkapi nama kegiatan, tanggal, jam mulai, dan jam selesai agar jadwal tidak dibuat dengan detail yang keliru.';
+                    let command = '';
+
+                    if (intent.intent === 'create') {
+                        const values = [
+                            intent.title,
+                            intent.date,
+                            intent.startTime,
+                            intent.endTime,
+                        ].map((value) => String(value || '').trim());
+                        if (values.some((value) => !value) || values.some((value) => /[|\r\n]/.test(value))) {
+                            await sendSafeMessage(
+                                senderJid,
+                                clarification || replyForMissingDetails,
+                                msg
+                            );
+                            return;
+                        }
+                        const optionalValues = [
+                            String(intent.location || 'RR Bidang Aptika').trim(),
+                            String(intent.participants || 'Tim Aptika').trim(),
+                        ];
+                        if (optionalValues.some((value) => /[|\r\n]/.test(value))) {
+                            await sendSafeMessage(senderJid, replyForMissingDetails, msg);
+                            return;
+                        }
+                        command = `/jadwal tambah ${[
+                            ...values,
+                            ...optionalValues,
+                        ].join(' | ')}`;
+                    } else {
+                        const scheduleId = Number(intent.scheduleId);
+                        const matchedSchedule = activeSchedules.find(
+                            (item) => Number(item.id) === scheduleId
+                        );
+                        if (!matchedSchedule) {
+                            await sendSafeMessage(
+                                senderJid,
+                                clarification ||
+                                    'Saya belum bisa memastikan agenda yang dimaksud. Sebutkan nama kegiatan dan tanggalnya agar saya tidak mengubah jadwal yang keliru.',
+                                msg
+                            );
+                            return;
+                        }
+
+                        if (intent.intent === 'delete') {
+                            command = `/jadwal hapus ${scheduleId}`;
+                        } else {
+                            const changes = intent.changes || {};
+                            const fieldNames = {
+                                title: 'judul',
+                                date: 'tanggal',
+                                startTime: 'mulai',
+                                endTime: 'selesai',
+                                location: 'lokasi',
+                                participants: 'peserta',
+                            };
+                            const updates = Object.entries(fieldNames)
+                                .filter(([key]) => changes[key] !== undefined && changes[key] !== null)
+                                .map(([key, field]) => [field, String(changes[key]).trim()]);
+                            if (
+                                updates.length === 0 ||
+                                updates.some(([, value]) => !value || /[|\r\n]/.test(value))
+                            ) {
+                                await sendSafeMessage(
+                                    senderJid,
+                                    clarification || 'Perubahan apa yang ingin dilakukan pada agenda tersebut?',
+                                    msg
+                                );
+                                return;
+                            }
+                            command = `/jadwal ubah ${scheduleId} | ${updates
+                                .map(([field, value]) => `${field}=${value}`)
+                                .join(' | ')}`;
+                        }
+                    }
+
+                    const commandReply = await scheduleService.handleScheduleManagementCommand(
+                        msg,
+                        command,
+                        botUser
+                    );
+                    await sendSafeMessage(senderJid, commandReply, msg);
+                    return;
+                }
+            }
+        } catch (err) {
+            console.error('[AI Schedule Intent Error]:', err.message);
+            await sendSafeMessage(
+                senderJid,
+                'Maaf, permintaan jadwal belum dapat diproses karena terjadi kendala. Silakan coba kembali.',
+                msg
+            );
+            return;
+        }
+    }
 
     // 0. FITUR 3: Command Manajemen Schedule Lengkap (/jadwal tambah, /jadwal ubah, /jadwal hapus, /jadwal list, + konfirmasi YA/BATAL)
     if (scheduleService.isScheduleManagementCommand(textMessage, actualSenderKey)) {
@@ -534,10 +614,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
             actor_name: pushName,
         });
 
-        const idTag = created?.id ? `[ID: ${created.id}] ` : '';
-        const previewRingkas = `${idTag}${parsed.waktu}\n${parsed.kegiatan}${parsed.lokasi ? `\n${parsed.lokasi}` : ''}\n(${parsed.peserta})`;
-        const smartReply = await buildSmartAgendaReply(pushName, previewRingkas);
-        await sendSafeMessage(senderJid, smartReply, msg);
+        await sendSafeMessage(senderJid, scheduleService.formatSingleScheduleItem(parsed, 1), msg);
         return;
     }
 
@@ -554,7 +631,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
     }
 
     // 2b. FITUR 2: Pertanyaan Tampilan Schedule (Bahasa Sehari-hari: hari ini, besok, minggu ini, 2 pertama, kedua aja, dll.)
-    if (scheduleService.isLikelyScheduleQuestion(textMessage)) {
+    if (!quotedText && scheduleService.isLikelyScheduleQuestion(textMessage)) {
         try {
             const scheduleReply = await scheduleService.answerScheduleQuery(
                 textMessage,
@@ -575,50 +652,22 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
         return;
     }
 
-    // 4. Cek Aturan Automation (Jawaban Manual dari Web Dashboard)
-    const automations = getAutomations();
-    const matchedAuto = automations.find(
-        (item) => lowerText === item.keyword || lowerText.includes(item.keyword)
-    );
-    if (matchedAuto) {
-        await sendSafeMessage(senderJid, matchedAuto.reply, msg);
-        return;
-    }
-
-    // 5. Balasan sapaan singkat
-    const normalizedGreeting = lowerText.replace(/[!?.]+$/g, '').trim();
-    if (/^(hai+|halo|helo|hello|hi|hey)(?:\s+(?:kak|kakak|min|admin|bot|semua))?$/.test(normalizedGreeting)) {
-        const greetingReplies = [
-            `Hai juga, *${pushName}*! 😄 Ada yang bisa aku bantu?`,
-            `Halo, *${pushName}*! 😊 Lagi butuh bantuan apa?`,
-            `Hai, *${pushName}*! Ada yang bisa kubantu hari ini?`,
-        ];
-        const reply = greetingReplies[Math.floor(Math.random() * greetingReplies.length)];
-        await sendSafeMessage(senderJid, reply, msg);
-        return;
-    }
-
     // 6. Menu Utama
     if (['menu', 'ping', '/help', 'bantuan'].includes(lowerText)) {
-        const aiStatusText = aiConfig.enabled ? `AKTIF (${aiConfig.tone.toUpperCase()})` : 'NONAKTIF (OFF)';
         const reply =
-            `Halo *${pushName}*! 👋\nSelamat datang di *Asisten AI & Bot WhatsApp Aptika Tools* Diskominfo Jabar.\nStatus Smart Chat AI: *${aiStatusText}*\n\n` +
-            `💬 *Perintah Serbaguna:* \`/aptikabot [pertanyaan atau perintah]\`\n` +
-            `Contoh: \`/aptikabot jadwal hari ini\`, \`/aptikabot info magang\`, \`/aptikabot /jadwal list\`, atau \`/aptikabot /tambahagenda [detail]\`\n\n` +
-            `📅 *Manajemen Jadwal / Schedule (CRUD via WA):*\n` +
-            `• \`/jadwal list\` — Lihat daftar jadwal + nomor ID\n` +
-            `• \`/jadwal tambah <judul> | <tgl> | <mulai> | <selesai> | <lokasi>\`\n` +
-            `• \`/jadwal ubah <id> | <field>=<nilai>\`\n` +
-            `• \`/jadwal hapus <id>\` — Hapus jadwal (dengan konfirmasi YA)\n` +
-            `• \`/tambahagenda [detail]\` — Tambah agenda cepat\n\n` +
-            `👥 *Mode Chatbot Grup (khusus Admin WA):* \`/bot on\`, \`/bot silent\`, atau \`/bot off\`\n\n` +
-            `📌 *Tanya Jawab AI & Data Database:*\n` +
-            `• *jadwal hari ini* / *2 schedule pertama* / *schedule kedua aja*\n` +
-            `• *ringkasan sistem* — Statistik lengkap seluruh modul\n` +
-            `• *info pegawai* — Direktori pegawai & pejabat Aptika\n` +
-            `• *info magang* — Data peserta magang\n` +
-            `• *daftar aset* — Inventaris Daftar Aset TI (SMKI)\n` +
-            `• *info tugas* & *info surat* — Tugas Digital & Nota Dinas`;
+            `Halo *${pushName}*! Ada yang bisa saya bantu?\n\n` +
+            `Perintah serbaguna:\n` +
+            `\`/aptikabot [pertanyaan atau perintah]\`\n\n` +
+            `Contoh:\n` +
+            `\`/aptikabot jadwal hari ini\`\n` +
+            `\`/aptikabot info magang\`\n\n` +
+            `Kelola jadwal:\n` +
+            `\`/aptikabot /jadwal list\`\n` +
+            `\`/aptikabot /jadwal tambah <judul> | <tgl> | <mulai> | <selesai> | <lokasi>\`\n` +
+            `\`/aptikabot /jadwal ubah <id> | <field>=<nilai>\`\n` +
+            `\`/aptikabot /jadwal hapus <id>\`\n` +
+            `\`/aptikabot /tambahagenda [detail]\`\n\n` +
+            `Mode grup (admin): \`/aptikabot /bot on\`, \`/aptikabot /bot silent\`, \`/aptikabot /bot off\``;
         await sendSafeMessage(senderJid, reply, msg);
         return;
     }
@@ -684,7 +733,17 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
             lowerText.includes('magang') ||
             lowerText.includes('ringkasan')
         ) {
-            const directReply = await aiService.handleAiQuery(textMessage, pushName, 'formal', contextModule, actualSenderKey);
+            const directReply = await aiService.handleAiQuery(
+                textMessage,
+                pushName,
+                'formal',
+                contextModule,
+                actualSenderKey,
+                {
+                    quotedText,
+                    conversationId: isGroup ? `${senderJid}:${actualSenderKey}` : senderJid,
+                }
+            );
             if (directReply) {
                 await sendSafeMessage(senderJid, directReply, msg);
                 return;
@@ -703,7 +762,17 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
 
     // 9. Smart Chat AI (Aktif): menjawab seluruh pertanyaan seputar Aptika Tools secara dinamis dengan Gemini berbasis Database
     try {
-        const aiReply = await aiService.handleAiQuery(textMessage, pushName, aiConfig.tone, contextModule, actualSenderKey);
+        const aiReply = await aiService.handleAiQuery(
+            textMessage,
+            pushName,
+            aiConfig.tone,
+            contextModule,
+            actualSenderKey,
+                {
+                    quotedText,
+                    conversationId: isGroup ? `${senderJid}:${actualSenderKey}` : senderJid,
+                }
+        );
         if (aiReply) {
             await sendSafeMessage(senderJid, aiReply, msg);
             return;
@@ -724,6 +793,7 @@ async function handleIncomingMessage(msg, sendSafeMessage, passedBotUser = null)
 module.exports = {
     handleIncomingMessage,
     checkGroupAutoReplyTrigger,
+    extractQuotedMessageText,
     getAiConfig,
     setAiConfig,
     getScheduleConfig,

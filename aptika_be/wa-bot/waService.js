@@ -6,6 +6,8 @@ const {
     isConnectedAccountGroupCommand,
 } = require('./waCommandOrigin');
 
+const ICON_CHARACTERS = /[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u20E3\u200D]/gu;
+
 let sock = null;
 let connectionStatus = 'disconnected'; // 'disconnected' | 'qr' | 'connected'
 let currentQrDataUrl = null;
@@ -26,13 +28,14 @@ function addLog(direction, sender, target, text) {
 
 async function sendSafeMessage(jid, text, quotedMsg = null) {
     if (!sock) throw new Error('WhatsApp belum terhubung');
+    const cleanText = String(text || '').replace(ICON_CHARACTERS, '').replace(/[ \t]+(?=\n)/g, '');
     await sock.sendPresenceUpdate('composing', jid);
     const delay = Math.floor(Math.random() * 1500) + 1000;
     await new Promise((r) => setTimeout(r, delay));
     await sock.sendPresenceUpdate('paused', jid);
 
     const options = quotedMsg ? { quoted: quotedMsg } : {};
-    const result = await sock.sendMessage(jid, { text }, options);
+    const result = await sock.sendMessage(jid, { text: cleanText }, options);
     rememberBotGeneratedMessage(result);
 
     let targetDisplay = jid;
@@ -45,7 +48,7 @@ async function sendSafeMessage(jid, text, quotedMsg = null) {
         }
     }
 
-    addLog('OUT', 'Bot Aptika', targetDisplay, text);
+    addLog('OUT', 'Bot Aptika', targetDisplay, cleanText);
     return result;
 }
 

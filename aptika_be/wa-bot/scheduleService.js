@@ -754,12 +754,26 @@ async function parseScheduleIntent(userText = '') {
  * Format 1 butir jadwal menjadi teks yang rapi
  */
 function formatSingleScheduleItem(item, displayIndex, showDate = false) {
-    const datePrefix = showDate ? `📅 *${formatIndoDateFromYmd(item.date)}*\n` : '';
-    const locLine = item.lokasi
-        ? `\n   📍 ${item.lokasi.replace(/^Lokasi\s*:\s*/i, '')}`
-        : '';
-    const picLine = item.peserta ? `\n   👥 Peserta: ${item.peserta}` : '';
-    return `${datePrefix}*${displayIndex}. ${item.waktu}*\n   📌 *${item.kegiatan}*${locLine}${picLine}`;
+    const datePrefix = showDate ? `${formatIndoDateFromYmd(item.date)}\n` : '';
+    const locationLines = [];
+    let legacyParticipants = '';
+    for (const line of String(item.lokasi || '').split(/\r?\n/)) {
+        const cleanLine = line.trim();
+        const participantMatch = cleanLine.match(/^Peserta\s*:\s*(.*)$/i);
+        if (participantMatch) {
+            legacyParticipants = participantMatch[1].trim();
+        } else if (cleanLine) {
+            locationLines.push(cleanLine.replace(/^(?:(?:Lokasi|Tempat)\s*:\s*)+/i, '').trim());
+        }
+    }
+    const location = locationLines.filter(Boolean).join(' ');
+    const locLine = location ? `\nLokasi : ${location}` : '';
+    const participants =
+        item.peserta && item.peserta !== 'Tim Aptika'
+            ? item.peserta
+            : legacyParticipants || item.peserta || 'Tim Aptika';
+    const picLine = `\nPeserta: ${participants}`;
+    return `${datePrefix}${displayIndex}. ${item.waktu}\n${item.kegiatan}${locLine}${picLine}`;
 }
 
 /**
@@ -873,7 +887,7 @@ async function answerScheduleQuery(userText, pushName = 'Rekan Aptika', tone = '
         dbContextText,
         tone,
         extraInstruction:
-            'Tampilkan HANYA jadwal yang ada pada array "daftarJadwalYangHarusDitampilkan" dengan urutan yang persis sama, lengkap dengan ID jadwal ([ID: ...]), jam, judul kegiatan, lokasi, dan peserta. Jika array kosong (0 jadwal), sampaikan dengan santai bahwa belum ada jadwal di tanggal tersebut.',
+            'Tampilkan HANYA jadwal yang ada pada array "daftarJadwalYangHarusDitampilkan" dengan urutan yang persis sama. Gunakan format tiap jadwal: "1. Pk. 09.00 - 11.00 WIB", baris berikutnya judul kegiatan, baris berikutnya "Lokasi : <lokasi>" jika tersedia, lalu "Peserta: <peserta>". Jangan tampilkan ID, sapaan, ikon, emoji, atau teks dekoratif. Jika array kosong, sampaikan bahwa belum ada jadwal pada periode tersebut.',
         senderKey,
     });
 
@@ -1383,18 +1397,13 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         }
 
         const formattedList = items
-            .map((item, idx) => {
-                const loc = item.lokasi ? `\n   📍 ${item.lokasi.replace(/^Lokasi\s*:\s*/i, '')}` : '';
-                const pic = item.peserta ? `\n   👥 Peserta: ${item.peserta}` : '';
-                return `*${idx + 1}. [ID: ${item.id}]* (${item.date}) *${item.waktu}*\n   📌 *${item.kegiatan}*${loc}${pic}`;
-            })
+            .map((item, idx) => formatSingleScheduleItem(item, idx + 1))
             .join('\n\n');
 
         return (
-            `📋 *DAFTAR JADWAL APTIKA TOOLS*\n` +
-            `Periode: *${filterLabel}* (Total: *${items.length} jadwal*)\n\n` +
-            `${formattedList}\n\n` +
-            `💡 _Gunakan nomor *[ID: ...]* di atas untuk mengubah (\`/jadwal ubah <id> | ...\`) atau menghapus (\`/jadwal hapus <id>\`)._`
+            `DAFTAR JADWAL APTIKA TOOLS\n` +
+            `Periode: ${filterLabel} (Total: ${items.length} jadwal)\n\n` +
+            `${formattedList}`
         );
     }
 
@@ -1491,16 +1500,10 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             actor_name: pushName,
         });
 
-        return (
-            `✅ *Jadwal Baru Berhasil Ditambahkan!*\n\n` +
-            `• *ID Jadwal:* #${created?.id}\n` +
-            `• *Kegiatan:* ${created?.kegiatan}\n` +
-            `• *Tanggal:* ${formatIndoDateFromYmd(dateCheck.date)} (${dateCheck.date})\n` +
-            `• *Waktu:* ${created?.waktu}\n` +
-            `• *Lokasi:* ${created?.lokasi || '-'}\n` +
-            `• *Peserta:* ${created?.peserta}\n` +
-            `• *Diinput Oleh:* ${pushName} (_Role: ${authResult.role}_)`
-        );
+        if (!created) {
+            throw new Error('Jadwal tersimpan, tetapi detailnya tidak dapat dimuat untuk ditampilkan.');
+        }
+        return formatSingleScheduleItem(created, 1);
     }
 
     // ========================================================================
@@ -1539,7 +1542,6 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
 
         const currentItem = mapRowToScheduleItem(existingRows[0]);
         const updates = {};
-        const changedFieldsLog = [];
 
         for (let i = 1; i < parts.length; i++) {
             const pair = parts[i];
@@ -1557,28 +1559,22 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
 
             if (['judul', 'title', 'kegiatan', 'nama'].includes(rawField)) {
                 updates.title = rawVal;
-                changedFieldsLog.push(`Judul -> *${rawVal}*`);
             } else if (['tanggal', 'date', 'tgl'].includes(rawField)) {
                 const dCheck = parseFlexibleDateInput(rawVal);
                 if (!dCheck.valid) return `⚠️ ${dCheck.error}`;
                 updates.date = dCheck.date;
-                changedFieldsLog.push(`Tanggal -> *${formatIndoDateFromYmd(dCheck.date)}*`);
             } else if (['mulai', 'jam_mulai', 'start', 'start_time', 'jam'].includes(rawField)) {
                 const tCheck = parseFlexibleTimeInput(rawVal, false);
                 if (!tCheck.valid) return `⚠️ ${tCheck.error}`;
                 updates.start_time = tCheck.time;
-                changedFieldsLog.push(`Jam Mulai -> *${tCheck.short}*`);
             } else if (['selesai', 'jam_selesai', 'end', 'end_time'].includes(rawField)) {
                 const tCheck = parseFlexibleTimeInput(rawVal, true);
                 if (!tCheck.valid) return `⚠️ ${tCheck.error}`;
                 updates.end_time = tCheck.time;
-                changedFieldsLog.push(`Jam Selesai -> *${tCheck.short || 'Selesai'}*`);
             } else if (['lokasi', 'location', 'tempat', 'ruang'].includes(rawField)) {
                 updates.location = rawVal.toLowerCase().startsWith('lokasi') ? rawVal : `Lokasi : ${rawVal}`;
-                changedFieldsLog.push(`Lokasi -> *${rawVal}*`);
             } else if (['peserta', 'participants', 'pic', 'tim'].includes(rawField)) {
                 updates.participants = rawVal;
-                changedFieldsLog.push(`Peserta -> *${rawVal}*`);
             } else {
                 return `⚠️ Field *"${rawField}"* tidak dikenali. Gunakan salah satu dari: \`judul\`, \`tanggal\`, \`mulai\`, \`selesai\`, \`lokasi\`, atau \`peserta\`.`;
             }
@@ -1611,16 +1607,10 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             name: pushName,
             source: 'Command WA',
         });
-        return (
-            `✅ *Jadwal [ID: ${scheduleId}] Berhasil Diperbarui!*\n\n` +
-            `🔧 *Perubahan:* ${changedFieldsLog.join(', ')}\n\n` +
-            `📌 *Data Jadwal Terbaru:*\n` +
-            `• *Kegiatan:* ${updated.kegiatan}\n` +
-            `• *Tanggal:* ${formatIndoDateFromYmd(updated.date)} (${updated.date})\n` +
-            `• *Waktu:* ${updated.waktu}\n` +
-            `• *Lokasi:* ${updated.lokasi || '-'}\n` +
-            `• *Peserta:* ${updated.peserta}`
-        );
+        if (!updated) {
+            throw new Error('Detail jadwal tidak dapat dimuat kembali setelah perubahan.');
+        }
+        return formatSingleScheduleItem(updated, 1);
     }
 
     // ========================================================================
@@ -1680,6 +1670,7 @@ module.exports = {
     isLikelyScheduleQuestion,
     parseScheduleIntent,
     answerScheduleQuery,
+    formatSingleScheduleItem,
     isScheduleManagementCommand,
     isDeleteConfirmationReply,
     handleScheduleManagementCommand,
