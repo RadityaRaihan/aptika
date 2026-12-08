@@ -1,0 +1,112 @@
+﻿<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Konsol WA Bot · Bidang Aptika</title>
+  <link rel="icon" href="logo-jabar.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,500..800&family=Public+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css?v=20261208-1" />
+</head>
+<body>
+  <!-- ── Login ── -->
+  <div id="login-screen" class="login" hidden>
+    <section class="login-side">
+      <div class="lockup">
+        <img src="logo-jabar.png" alt="" />
+        <div>
+          <strong>Konsol WA Bot</strong>
+          <span>Bidang Aplikasi Informatika</span>
+        </div>
+      </div>
+      <div class="login-pitch">
+        <h1>Satu tempat untuk mengurus bot WhatsApp bidang.</h1>
+        <p>Pantau koneksi, kirim pengumuman ke grup, jadwalkan agenda harian, dan atur cara bot menjawab pertanyaan pegawai.</p>
+      </div>
+      <div class="login-stream" aria-hidden="true">
+        <div class="bubble in">agenda hari ini</div>
+        <div class="bubble out">Agenda Bidang Aptika, Senin 7 Desember: 08.00 Apel pagi, 10.00 Desk evaluasi integrasi…</div>
+        <div class="bubble in">/tambahagenda 14.00 Rapat SPBE di RR Lt. 2</div>
+        <div class="bubble out">Agenda tersimpan dan masuk siaran pukul 07.00 besok.</div>
+      </div>
+      <p class="login-foot">Diskominfo Provinsi Jawa Barat</p>
+    </section>
+    <section class="login-main">
+      <form id="login-form" class="login-form" novalidate>
+        <h2>Masuk ke konsol</h2>
+        <p class="muted">Gunakan akun admin Aptika Tools Anda.</p>
+        <label class="field">
+          <span>Email</span>
+          <input type="email" name="email" autocomplete="username" required />
+        </label>
+        <label class="field">
+          <span>Kata sandi</span>
+          <input type="password" name="password" autocomplete="current-password" required />
+        </label>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-primary btn-block" id="login-submit">Masuk</button>
+      </form>
+    </section>
+  </div>
+
+  <!-- ── App ── -->
+  <div id="app" class="shell" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="lockup">
+        <img src="logo-jabar.png" alt="" />
+        <div>
+          <strong>Konsol WA Bot</strong>
+          <span>Bidang Aptika</span>
+        </div>
+      </div>
+      <nav class="nav" aria-label="Menu konsol">
+        <p class="nav-group">Pantau</p>
+        <a href="#ringkasan" data-view="ringkasan"><svg viewBox="0 0 24 24"><path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/></svg>Ringkasan</a>
+        <a href="#koneksi" data-view="koneksi"><svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>Koneksi</a>
+        <a href="#log" data-view="log"><svg viewBox="0 0 24 24"><path d="M12 8v4l3 3M3.05 11a9 9 0 1 1 .5 4M3 4v7h7"/></svg>Riwayat agenda</a>
+        <p class="nav-group">Kirim</p>
+        <a href="#kirim" data-view="kirim"><svg viewBox="0 0 24 24"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>Kirim pesan</a>
+        <a href="#agenda" data-view="agenda"><svg viewBox="0 0 24 24"><path d="M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>Agenda &amp; siaran</a>
+        <p class="nav-group">Atur bot</p>
+        <a href="#uji" data-view="uji"><svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Uji percakapan</a>
+        <a href="#otomatis" data-view="otomatis"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h7M17 14l3 3-3 3"/></svg>Jawaban otomatis</a>
+        <a href="#ai" data-view="ai"><svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 10l-5 3.6L16.2 20 12 16.6 7.8 20 9 13.6 4 10l6.1-1.2z"/></svg>Smart AI</a>
+        <a href="#akses" data-view="akses"><svg viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>Nomor akses</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="me">
+          <span class="avatar" id="me-initials">AA</span>
+          <div>
+            <strong id="me-name">Admin</strong>
+            <span id="me-email"></span>
+          </div>
+        </div>
+        <button type="button" class="btn-link" id="logout-btn">Keluar</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="Buka menu">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+        <div>
+          <h1 id="view-title">Ringkasan</h1>
+          <p id="view-sub" class="muted"></p>
+        </div>
+        <div class="topbar-right">
+          <span class="conn-pill" id="conn-pill"><i></i><span>Memeriksa…</span></span>
+        </div>
+      </header>
+
+      <main id="view" class="view" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+
+  <script src="app.js?v=20261208-1"></script>
+</body>
+</html>

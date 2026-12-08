@@ -34,16 +34,9 @@ function isConnectedAccountGroupCommand(msg) {
     }
     if (processedConnectedAccountCommandIds.has(messageId)) return false;
 
+    // Nomor bot sendiri hanya dianggap memberi perintah bila memakai kata kunci "/aptika"
     const text = extractText(msg);
-    const isAgendaCommand =
-        /^\/tambahagenda(?:\s|$)/i.test(text) ||
-        /^\/aptikabot(?:\s|$)/i.test(text) ||
-        /^(?:!jadwal|\/jadwal|!schedule|\/schedule|!agenda)\s+(?:list|daftar|lihat|tampil|cek|tambah|add|create|buat|baru|ubah|edit|update|ganti|hapus|delete|del|remove|batal)\b/i.test(text) ||
-        /^(?:\/hapusagenda|!hapusagenda|\/ubahagenda|!ubahagenda|\/editagenda|!editagenda)\b/i.test(text) ||
-        /^(?:ya|y|yes|yakin|lanjut|hapus|ok|batal|tidak|no|cancel|ga|gak)$/i.test(text);
-    const isGroupModeCommand = /^!bot\s+(?:on|silent|off)$/i.test(text);
-
-    if (!isAgendaCommand && !isGroupModeCommand) return false;
+    if (!/^\/aptika(?:\s|$)/i.test(text)) return false;
     rememberMessageId(processedConnectedAccountCommandIds, messageId);
     return true;
 }
