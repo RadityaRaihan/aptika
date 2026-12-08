@@ -12,58 +12,45 @@ function makeMessage({ id, text, fromMe = true, jid = 'group@g.us' }) {
     };
 }
 
-test('allows all schedule CRUD and group-mode commands sent by the connected account in a group', () => {
-    assert.equal(isConnectedAccountGroupCommand(makeMessage({
-        id: `owner-add-${Date.now()}`,
-        text: '!jadwal tambah Rapat | besok | 09:00 | 10:00 | RR',
-    })), true);
-    assert.equal(isConnectedAccountGroupCommand(makeMessage({
-        id: `owner-quick-${Date.now()}`,
-        text: '/tambahagenda 09.00 | Rapat | RR',
-    })), true);
-    for (const [command, text] of [
-        ['list', '!jadwal list'],
-        ['update', '!jadwal ubah 12 | lokasi=RR'],
-        ['delete', '!jadwal hapus 12'],
-        ['unified assistant command', '/aptikabot info magang'],
-        ['confirm', 'YA'],
-        ['cancel', 'BATAL'],
+test('connected account in a group is treated as a command only with the /aptika keyword', () => {
+    for (const [name, text] of [
+        ['natural', '/aptika tambah agenda rapat besok jam 9'],
+        ['list', '/aptika /jadwal list'],
+        ['confirm', '/aptika /ya'],
+        ['mode', '/aptika /bot on'],
+        ['menu', '/aptika'],
     ]) {
-        assert.equal(isConnectedAccountGroupCommand(makeMessage({
-            id: `owner-${command}-${Date.now()}`,
-            text,
-        })), true);
+        assert.equal(
+            isConnectedAccountGroupCommand(makeMessage({ id: `owner-${name}-${Date.now()}`, text })),
+            true,
+            text
+        );
     }
-    assert.equal(isConnectedAccountGroupCommand(makeMessage({
-        id: `owner-mode-${Date.now()}`,
-        text: '!bot on',
-    })), true);
 });
 
-test('ignores regular self messages, direct-chat commands, and bot-generated echoes', () => {
-    const regularMessage = makeMessage({ id: `owner-chat-${Date.now()}`, text: 'halo grup' });
-    assert.equal(isConnectedAccountGroupCommand(regularMessage), false);
+test('ignores self messages without /aptika, direct-chat messages, and bot-generated echoes', () => {
+    for (const text of ['halo grup', '/jadwal list', 'YA', '/tambahagenda 09.00 Rapat', '/aptikabot menu']) {
+        assert.equal(
+            isConnectedAccountGroupCommand(makeMessage({ id: `owner-plain-${text}-${Date.now()}`, text })),
+            false,
+            text
+        );
+    }
 
     const directMessage = makeMessage({
         id: `owner-direct-${Date.now()}`,
-        text: '/tambahagenda 09.00 | Rapat | RR',
+        text: '/aptika jadwal hari ini',
         jid: '628123456789@s.whatsapp.net',
     });
     assert.equal(isConnectedAccountGroupCommand(directMessage), false);
 
-    const botEcho = makeMessage({
-        id: `bot-echo-${Date.now()}`,
-        text: '/tambahagenda 09.00 | Rapat | RR',
-    });
+    const botEcho = makeMessage({ id: `bot-echo-${Date.now()}`, text: '/aptika jadwal hari ini' });
     rememberBotGeneratedMessage(botEcho);
     assert.equal(isConnectedAccountGroupCommand(botEcho), false);
 });
 
 test('does not process the same connected-account command twice', () => {
-    const message = makeMessage({
-        id: `owner-duplicate-${Date.now()}`,
-        text: '/tambahagenda 09.00 | Rapat | RR',
-    });
+    const message = makeMessage({ id: `owner-duplicate-${Date.now()}`, text: '/aptika jadwal hari ini' });
     assert.equal(isConnectedAccountGroupCommand(message), true);
     assert.equal(isConnectedAccountGroupCommand(message), false);
 });

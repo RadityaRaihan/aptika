@@ -28,6 +28,146 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// 0. Dashboard mandiri WA Bot (terpisah dari Aptika Tools), disajikan langsung oleh server bot.
+//    Login memakai akun admin Aptika melalui proxy ke API Laravel.
+const LARAVEL_API_BASE = (process.env.LARAVEL_API_URL || 'http://127.0.0.1:8000/api').replace(/\/$/, '');
+
+app.post('/api/dashboard/login', async (req, res) => {
+    try {
+        const { email, password } = req.body || {};
+        if (!email || !password) {
+            return res.status(400).json({ success: false, error: 'Email dan kata sandi wajib diisi.' });
+        }
+        const upstream = await fetch(`${LARAVEL_API_BASE}/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({ email, password }),
+        });
+        const data = await upstream.json().catch(() => ({}));
+        const token = data.access_token || data.token;
+        if (!upstream.ok || !token) {
+            const wrongCredentials = [401, 422].includes(upstream.status);
+            return res.status(401).json({
+                success: false,
+                error: wrongCredentials ? 'Email atau kata sandi salah.' : (data.message || 'Login gagal. Coba lagi.'),
+            });
+        }
+        if (data.user?.role !== 'admin') {
+            return res.status(403).json({ success: false, error: 'Konsol ini hanya untuk akun admin.' });
+        }
+        res.json({ success: true, token, user: data.user });
+    } catch (err) {
+        res.status(502).json({ success: false, error: 'Server Aptika tidak dapat dihubungi.' });
+    }
+});
+
+app.get('/api/dashboard/me', async (req, res) => {
+    try {
+        const auth = req.headers.authorization || '';
+        if (!auth.startsWith('Bearer ')) return res.status(401).json({ success: false });
+        const upstream = await fetch(`${LARAVEL_API_BASE}/me`, {
+            headers: { Authorization: auth, Accept: 'application/json' },
+        });
+        if (!upstream.ok) return res.status(401).json({ success: false });
+        const data = await upstream.json().catch(() => ({}));
+        const user = data.user || data.data || data;
+        if (user?.role !== 'admin') return res.status(403).json({ success: false });
+        res.json({ success: true, user });
+    } catch (err) {
+        res.status(502).json({ success: false });
+    }
+});
+
+// Middleware: hanya admin konsol yang sudah login (token Laravel ber-role admin) yang boleh lewat.
+// Hasil pengecekan token disimpan sebentar agar tidak memanggil Laravel di setiap permintaan.
+const adminTokenCache = new Map();
+const ADMIN_TOKEN_CACHE_MS = 60 * 1000;
+async function requireDashboardAdmin(req, res, next) {
+    const auth = req.headers.authorization || '';
+    if (!auth.startsWith('Bearer ')) {
+        return res.status(401).json({ success: false, error: 'Silakan masuk ke konsol terlebih dahulu.' });
+    }
+    const cached = adminTokenCache.get(auth);
+    if (cached && cached.expiresAt > Date.now()) {
+        req.dashboardUser = cached.user;
+        return next();
+    }
+    try {
+        const upstream = await fetch(`${LARAVEL_API_BASE}/me`, {
+            headers: { Authorization: auth, Accept: 'application/json' },
+        });
+        if (!upstream.ok) {
+            return res.status(401).json({ success: false, error: 'Sesi konsol berakhir. Silakan masuk kembali.' });
+        }
+        const data = await upstream.json().catch(() => ({}));
+        const user = data.user || data.data || data;
+        if (user?.role !== 'admin') {
+            return res.status(403).json({ success: false, error: 'Hanya admin yang dapat mengelola nomor akses.' });
+        }
+        adminTokenCache.set(auth, { user, expiresAt: Date.now() + ADMIN_TOKEN_CACHE_MS });
+        req.dashboardUser = user;
+        next();
+    } catch {
+        res.status(502).json({ success: false, error: 'Server Aptika tidak dapat dihubungi untuk memeriksa sesi.' });
+    }
+}
+
+// Nomor WhatsApp yang boleh menambah, mengubah, dan menghapus jadwal lewat bot
+const authorizedNumbers = require('./authorizedNumbers');
+function sendAuthorizedNumberError(res, err) {
+    if (err instanceof authorizedNumbers.ValidationError) {
+        return res.status(err.status).json({ success: false, error: err.message });
+    }
+    console.error('[Nomor Akses WA Error]:', err.message);
+    res.status(500).json({ success: false, error: 'Gagal memproses data nomor akses.' });
+}
+
+app.get('/api/wa/authorized-numbers', requireDashboardAdmin, async (req, res) => {
+    try {
+        res.json({ success: true, numbers: await authorizedNumbers.listAuthorizedNumbers() });
+    } catch (err) {
+        sendAuthorizedNumberError(res, err);
+    }
+});
+
+app.post('/api/wa/authorized-numbers', requireDashboardAdmin, async (req, res) => {
+    try {
+        const { phone, name, role } = req.body || {};
+        const created = await authorizedNumbers.addAuthorizedNumber({ phone, name, role });
+        console.log(`[Nomor Akses WA] ${req.dashboardUser?.email || 'admin'} menambahkan ${created.phone} (${created.role})`);
+        res.status(201).json({ success: true, number: created });
+    } catch (err) {
+        sendAuthorizedNumberError(res, err);
+    }
+});
+
+app.patch('/api/wa/authorized-numbers/:id', requireDashboardAdmin, async (req, res) => {
+    try {
+        const { name, role, isActive } = req.body || {};
+        const updated = await authorizedNumbers.updateAuthorizedNumber(Number(req.params.id), { name, role, isActive });
+        console.log(`[Nomor Akses WA] ${req.dashboardUser?.email || 'admin'} mengubah ${updated.phone}`);
+        res.json({ success: true, number: updated });
+    } catch (err) {
+        sendAuthorizedNumberError(res, err);
+    }
+});
+
+app.delete('/api/wa/authorized-numbers/:id', requireDashboardAdmin, async (req, res) => {
+    try {
+        await authorizedNumbers.deleteAuthorizedNumber(Number(req.params.id));
+        console.log(`[Nomor Akses WA] ${req.dashboardUser?.email || 'admin'} menghapus nomor id=${req.params.id}`);
+        res.json({ success: true });
+    } catch (err) {
+        sendAuthorizedNumberError(res, err);
+    }
+});
+
+// no-cache: browser wajib mengecek versi terbaru setiap kali konsol dibuka, supaya
+// perbaikan pada dashboard langsung terpakai tanpa perlu hard refresh.
+app.use(express.static(path.join(__dirname, 'dashboard'), {
+    setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
+}));
+
 // 1. Status Koneksi, QR Code, Log, Konfigurasi AI, dan Jadwal Cron
 app.get('/api/wa/status', async (req, res) => {
     const aiConfig = getAiConfig();

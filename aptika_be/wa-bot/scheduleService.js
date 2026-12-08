@@ -772,16 +772,33 @@ function formatSingleScheduleItem(item, displayIndex, showDate = false) {
         item.peserta && item.peserta !== 'Tim Aptika'
             ? item.peserta
             : legacyParticipants || item.peserta || 'Tim Aptika';
-    const picLine = `\nPeserta: ${participants}`;
-    return `${datePrefix}${displayIndex}. ${item.waktu}\n${item.kegiatan}${locLine}${picLine}`;
+    const picLine = `\nPeserta : ${participants}`;
+    // Tanpa nomor urut bila displayIndex tidak diberikan (format daftar jadwal WhatsApp)
+    const numberPrefix = displayIndex ? `${displayIndex}. ` : '';
+    return `${datePrefix}${numberPrefix}${item.waktu}\n${item.kegiatan}${locLine}${picLine}`;
 }
 
 /**
  * Jalankan query ke database berdasarkan hasil intent, rangkai dengan Gemini (strict DB context),
  * dan sediakan fallback format teks database jika Gemini error/rate-limit.
  */
-async function answerScheduleQuery(userText, pushName = 'Rekan Aptika', tone = 'ramah', senderKey = 'default') {
+async function answerScheduleQuery(userText, pushName = 'Rekan Aptika', tone = 'ramah', senderKey = 'default', history = [], options = {}) {
     const intent = await parseScheduleIntent(userText);
+    // Rentang tanggal hasil pemahaman Gemini lebih diutamakan daripada parser lokal.
+    // Urutan/jumlah jadwal yang diminta dipahami Gemini saat merangkai jawaban dari daftar lengkap.
+    const isYmd = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
+    if (isYmd(options.startDate)) {
+        const endDate = isYmd(options.endDate) && options.endDate >= options.startDate ? options.endDate : options.startDate;
+        intent.startDate = options.startDate;
+        intent.endDate = endDate;
+        intent.isMultiDay = endDate !== options.startDate;
+        intent.periodLabel = intent.isMultiDay
+            ? `${formatIndoDateFromYmd(options.startDate)} s/d ${formatIndoDateFromYmd(endDate)}`
+            : formatIndoDateFromYmd(options.startDate);
+        intent.selectionMode = 'all';
+        intent.count = null;
+        intent.ordinal = null;
+    }
     console.log('[Fitur 2 - Schedule Intent]', JSON.stringify(intent));
 
     const allMatching = await getSchedulesFromDb({
@@ -797,9 +814,7 @@ async function answerScheduleQuery(userText, pushName = 'Rekan Aptika', tone = '
     if (allMatching.length === 0) {
         selectedRows = [];
         selectionSummary = `TIDAK ADA JADWAL (0 jadwal) pada ${intent.periodLabel}`;
-        fallbackText =
-            `Halo *${pushName}*! 👋\n` +
-            `Untuk *${intent.periodLabel}*, saat ini *belum ada jadwal/schedule* yang tercatat di database Aptika Tools. 😊`;
+        fallbackText = `Untuk ${intent.periodLabel}, belum ada jadwal yang tercatat di Aptika Tools.`;
     } else if (intent.selectionMode === 'ordinal_only' && intent.ordinal) {
         // 2. Jika user meminta urutan tertentu saja (misal: "schedule kedua aja" -> ordinal_only)
         const targetIndex = intent.ordinal - 1;
@@ -807,34 +822,24 @@ async function answerScheduleQuery(userText, pushName = 'Rekan Aptika', tone = '
             selectedRows = allMatching;
             selectionSummary = `User meminta jadwal urutan ke-${intent.ordinal}, tetapi di database hanya ada ${allMatching.length} jadwal pada ${intent.periodLabel}`;
             fallbackText =
-                `Halo *${pushName}*! Untuk *${intent.periodLabel}* hanya tercatat *${allMatching.length} jadwal* di database, jadi jadwal urutan ke-*${intent.ordinal}* belum ada nih. 🙏\n\n` +
-                `Berikut ${allMatching.length} jadwal yang tersedia:\n\n` +
+                `Untuk ${intent.periodLabel} hanya tercatat ${allMatching.length} jadwal, jadi jadwal urutan ke-${intent.ordinal} belum ada.\n\n` +
                 allMatching
-                    .map((item, idx) => formatSingleScheduleItem(item, idx + 1, intent.isMultiDay))
+                    .map((item) => formatSingleScheduleItem(item, null, intent.isMultiDay))
                     .join('\n\n');
         } else {
             const chosen = allMatching[targetIndex];
             selectedRows = [{ ...chosen, urutanKe: intent.ordinal }];
             selectionSummary = `HANYA menampilkan jadwal urutan ke-${intent.ordinal} (dari total ${allMatching.length} jadwal pada ${intent.periodLabel})`;
-            fallbackText =
-                `Halo *${pushName}*! 👋 Berikut *jadwal urutan ke-${intent.ordinal}* untuk *${intent.periodLabel}* (dari total ${allMatching.length} jadwal):\n\n` +
-                formatSingleScheduleItem(chosen, intent.ordinal, intent.isMultiDay);
+            fallbackText = formatSingleScheduleItem(chosen, null, intent.isMultiDay);
         }
     } else if (intent.selectionMode === 'first_n' && intent.count) {
         // 3. Jika user meminta N jadwal pertama (misal: "tampilkan 2 schedule pertama" -> first_n)
         const sliced = allMatching.slice(0, intent.count);
         selectedRows = sliced.map((item, idx) => ({ ...item, urutanKe: idx + 1 }));
         selectionSummary = `Menampilkan ${sliced.length} jadwal pertama (dari total ${allMatching.length} jadwal pada ${intent.periodLabel}) berurutan dari jam paling pagi`;
-        const headerNote =
-            allMatching.length > sliced.length
-                ? `Menampilkan *${sliced.length} jadwal pertama* (dari total ${allMatching.length} jadwal)`
-                : `Menampilkan seluruh *${sliced.length} jadwal*`;
-
-        fallbackText =
-            `Halo *${pushName}*! 👋 ${headerNote} untuk *${intent.periodLabel}* berurutan dari yang paling awal:\n\n` +
-            sliced
-                .map((item, idx) => formatSingleScheduleItem(item, idx + 1, intent.isMultiDay))
-                .join('\n\n');
+        fallbackText = sliced
+            .map((item) => formatSingleScheduleItem(item, null, intent.isMultiDay))
+            .join('\n\n');
     } else if (intent.selectionMode === 'last_n' && intent.count) {
         // 4. Jika user meminta jadwal terakhir (last_n)
         const count = Math.min(intent.count, allMatching.length);
@@ -842,23 +847,16 @@ async function answerScheduleQuery(userText, pushName = 'Rekan Aptika', tone = '
         const startNumber = allMatching.length - count + 1;
         selectedRows = sliced.map((item, idx) => ({ ...item, urutanKe: startNumber + idx }));
         selectionSummary = `Menampilkan ${count} jadwal terakhir (dari total ${allMatching.length} jadwal pada ${intent.periodLabel})`;
-        const label =
-            count === 1
-                ? `*jadwal terakhir (urutan ke-${allMatching.length})*`
-                : `*${count} jadwal terakhir*`;
-
-        fallbackText =
-            `Halo *${pushName}*! 👋 Berikut ${label} untuk *${intent.periodLabel}*:\n\n` +
-            sliced
-                .map((item, idx) => formatSingleScheduleItem(item, startNumber + idx, intent.isMultiDay))
-                .join('\n\n');
+        fallbackText = sliced
+            .map((item) => formatSingleScheduleItem(item, null, intent.isMultiDay))
+            .join('\n\n');
     } else {
         // 5. Default ('all'): tampilkan semua schedule pada periode tersebut berurutan dari paling pagi ke paling akhir
         selectedRows = allMatching.map((item, idx) => ({ ...item, urutanKe: idx + 1 }));
         fallbackText =
-            `Halo *${pushName}*! 👋 Berikut daftar lengkap *${allMatching.length} jadwal/schedule* untuk *${intent.periodLabel}* (berurutan dari waktu paling awal hingga akhir):\n\n` +
+            `Jadwal ${intent.periodLabel}\n\n` +
             allMatching
-                .map((item, idx) => formatSingleScheduleItem(item, idx + 1, intent.isMultiDay))
+                .map((item) => formatSingleScheduleItem(item, null, intent.isMultiDay))
                 .join('\n\n');
     }
 
@@ -887,8 +885,14 @@ async function answerScheduleQuery(userText, pushName = 'Rekan Aptika', tone = '
         dbContextText,
         tone,
         extraInstruction:
-            'Tampilkan HANYA jadwal yang ada pada array "daftarJadwalYangHarusDitampilkan" dengan urutan yang persis sama. Gunakan format tiap jadwal: "1. Pk. 09.00 - 11.00 WIB", baris berikutnya judul kegiatan, baris berikutnya "Lokasi : <lokasi>" jika tersedia, lalu "Peserta: <peserta>". Jangan tampilkan ID, sapaan, ikon, emoji, atau teks dekoratif. Jika array kosong, sampaikan bahwa belum ada jadwal pada periode tersebut.',
+            'Gunakan HANYA jadwal pada array "daftarJadwalYangHarusDitampilkan" (urutannya sudah benar). ' +
+            'Jika pengguna meminta daftar jadwal, tampilkan tiap jadwal TANPA nomor urut dan TANPA ID dengan format persis 4 baris: ' +
+            '"Pk. 08.00 - 09.00 WIB", baris berikutnya judul kegiatan, baris berikutnya "Lokasi : <lokasi>" (hilangkan awalan "Lokasi :" ganda dari data), lalu "Peserta : <peserta>". Pisahkan antar jadwal dengan satu baris kosong. ' +
+            'Jika pengguna hanya meminta sebagian (misalnya jadwal kedua, dua jadwal pertama, atau jadwal terakhir), tampilkan hanya jadwal itu berdasarkan field "urutan". ' +
+            'Jika pengguna menanyakan hal tertentu tentang jadwal (misalnya lokasi, jam, peserta, atau jadwal yang dirujuk di percakapan sebelumnya), jawab langsung dengan kalimat singkat yang natural, tanpa mengulang seluruh daftar. ' +
+            'Jangan tampilkan ID, ikon, emoji, atau teks dekoratif. Jika array kosong, sampaikan bahwa belum ada jadwal pada periode tersebut.',
         senderKey,
+        history,
     });
 
     return geminiReply || fallbackText;
@@ -907,8 +911,13 @@ const pendingDeleteConfirmations = new Map();
 const DELETE_CONFIRMATION_YES = new Set(['ya', 'y', 'yes', 'yakin', 'lanjut', 'hapus', 'ok']);
 const DELETE_CONFIRMATION_NO = new Set(['batal', 'tidak', 'no', 'cancel', 'ga', 'gak']);
 
+// Konfirmasi memakai garis miring (/ya, /batal); bentuk tanpa garis miring tetap diterima
+function normalizeConfirmationReply(text = '') {
+    return String(text || '').trim().toLowerCase().replace(/^\//, '');
+}
+
 function isDeleteConfirmationReply(text = '') {
-    const reply = String(text || '').trim().toLowerCase();
+    const reply = normalizeConfirmationReply(text);
     return DELETE_CONFIRMATION_YES.has(reply) || DELETE_CONFIRMATION_NO.has(reply);
 }
 
@@ -1263,9 +1272,9 @@ function isScheduleManagementCommand(text = '', senderKey = '') {
         }
     }
 
-    // Command eksplisit: !jadwal ..., /jadwal ..., !schedule ..., /hapusagenda ..., /ubahagenda ..., /editagenda ...
-    if (/^(!jadwal|\/jadwal|!schedule|\/schedule|!agenda)\b/i.test(lower)) return true;
-    if (/^(\/hapusagenda|!hapusagenda|\/ubahagenda|!ubahagenda|\/editagenda|!editagenda)\b/i.test(lower)) return true;
+    // Command eksplisit (semua berawalan garis miring): /jadwal ..., /schedule ..., /hapusagenda ..., /ubahagenda ..., /editagenda ...
+    if (/^\/(jadwal|schedule)(?:\s|$)/i.test(lower)) return true;
+    if (/^\/(hapusagenda|ubahagenda|editagenda)(?:\s|$)/i.test(lower)) return true;
 
     return false;
 }
@@ -1275,28 +1284,19 @@ function isScheduleManagementCommand(text = '', senderKey = '') {
  */
 function buildScheduleCommandHelpText() {
     return (
-        `📋 *PANDUAN MANAJEMEN JADWAL / SCHEDULE (VIA WHATSAPP)*\n\n` +
-        `1️⃣ *Lihat Daftar Jadwal & ID:*\n` +
-        `• \`/jadwal list\` _(jadwal hari ini + ID)_\n` +
-        `• \`/jadwal list besok\`\n` +
-        `• \`/jadwal list semua\`\n` +
-        `• \`/jadwal list 2026-11-26\`\n\n` +
-        `2️⃣ *Tambah Jadwal Baru:*\n` +
-        `Format: \`/jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi> | <peserta (opsional)>\`\n` +
-        `Contoh:\n` +
-        `• \`/jadwal tambah Rapat Evaluasi SPBE | hari ini | 14:00 | 15:30 | RR Bidang Aptika | Tim SPBE\`\n` +
-        `• \`/jadwal tambah Desk Aplikasi Dishut | 2026-11-26 | 09:00 | 11:00 | Aula Lt. 2\`\n\n` +
-        `3️⃣ *Ubah / Edit Jadwal:*\n` +
-        `Format: \`/jadwal ubah <id> | <field>=<nilai>\`\n` +
-        `_(Field: judul, tanggal, mulai, selesai, lokasi, peserta)_\n` +
-        `Contoh:\n` +
-        `• \`/jadwal ubah 2 | lokasi=Ruang Command Center\`\n` +
-        `• \`/jadwal ubah 2 | mulai=10:30 | selesai=12:00\`\n` +
-        `• \`/jadwal ubah 2 | judul=Rapat Pentest SMKI | peserta=Tim Keamanan\`\n\n` +
-        `4️⃣ *Hapus Jadwal (dengan Konfirmasi):*\n` +
-        `Format: \`/jadwal hapus <id>\`\n` +
-        `Contoh:\n` +
-        `• \`/jadwal hapus 3\` _(lalu balas *YA* untuk konfirmasi)_`
+        `Panduan jadwal Bidang Aptika\n\n` +
+        `Lihat jadwal:\n` +
+        `/aptika /jadwal list\n` +
+        `/aptika /jadwal list besok\n` +
+        `/aptika /jadwal list minggu ini\n` +
+        `/aptika /jadwal list semua\n` +
+        `/aptika /jadwal list 2026-11-26\n\n` +
+        `Tambah jadwal:\n` +
+        `/aptika /jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi> | <peserta>\n` +
+        `Contoh: /aptika /jadwal tambah Rapat Evaluasi SPBE | hari ini | 14:00 | 15:30 | RR Bidang Aptika | Tim SPBE\n\n` +
+        `Ubah atau hapus jadwal cukup dengan bahasa biasa, misalnya:\n` +
+        `/aptika pindahkan rapat evaluasi SPBE ke jam 15.00\n` +
+        `/aptika hapus agenda rapat evaluasi SPBE hari ini`
     );
 }
 
@@ -1316,12 +1316,13 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         if (Date.now() > pending.expiresAt) {
             pendingDeleteConfirmations.delete(senderKey);
         } else {
-            if (DELETE_CONFIRMATION_NO.has(lowerText)) {
+            const confirmation = normalizeConfirmationReply(lowerText);
+            if (DELETE_CONFIRMATION_NO.has(confirmation)) {
                 pendingDeleteConfirmations.delete(senderKey);
-                return `✅ Penghapusan jadwal *[ID: ${pending.scheduleId}] ${pending.item.kegiatan}* telah *dibatalkan*. Data jadwal tetap aman di database.`;
+                return `Penghapusan jadwal ${pending.item.kegiatan} dibatalkan. Data jadwal tetap tersimpan.`;
             }
 
-            if (DELETE_CONFIRMATION_YES.has(lowerText)) {
+            if (DELETE_CONFIRMATION_YES.has(confirmation)) {
                 pendingDeleteConfirmations.delete(senderKey);
                 await deleteScheduleFromDb(pending.scheduleId, {
                     phone: pending.actorPhone || senderPhone,
@@ -1329,27 +1330,25 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
                     source: 'Command WA',
                 });
                 return (
-                    `🗑️ *Jadwal Berhasil Dihapus!*\n\n` +
-                    `• *ID Jadwal:* #${pending.scheduleId}\n` +
-                    `• *Kegiatan:* ${pending.item.kegiatan}\n` +
-                    `• *Tanggal:* ${formatIndoDateFromYmd(pending.item.date)}\n` +
-                    `• *Waktu:* ${pending.item.waktu}\n\n` +
-                    `Jadwal disembunyikan dari daftar aktif dan tercatat di *Log Aktivitas WA*, sehingga admin masih dapat memulihkannya.`
+                    `Jadwal berhasil dihapus.\n\n` +
+                    `${formatIndoDateFromYmd(pending.item.date)}\n` +
+                    `${formatSingleScheduleItem(pending.item)}\n\n` +
+                    `Jadwal tercatat di Log Aktivitas WA sehingga admin masih dapat memulihkannya.`
                 );
             }
         }
     }
 
-    // Normalisasi alias seperti /hapusagenda 5 -> !jadwal hapus 5, /ubahagenda 2 | ... -> !jadwal ubah 2 | ...
+    // Normalisasi alias seperti /hapusagenda 5 -> /jadwal hapus 5, /ubahagenda 2 | ... -> /jadwal ubah 2 | ...
     let normalizedCmd = cleanText;
-    if (/^(\/hapusagenda|!hapusagenda)\b/i.test(cleanText)) {
-        normalizedCmd = cleanText.replace(/^(\/hapusagenda|!hapusagenda)\s*/i, '!jadwal hapus ');
-    } else if (/^(\/ubahagenda|!ubahagenda|\/editagenda|!editagenda)\b/i.test(cleanText)) {
-        normalizedCmd = cleanText.replace(/^(\/ubahagenda|!ubahagenda|\/editagenda|!editagenda)\s*/i, '!jadwal ubah ');
+    if (/^\/hapusagenda\b/i.test(cleanText)) {
+        normalizedCmd = cleanText.replace(/^\/hapusagenda\s*/i, '/jadwal hapus ');
+    } else if (/^\/(ubahagenda|editagenda)\b/i.test(cleanText)) {
+        normalizedCmd = cleanText.replace(/^\/(ubahagenda|editagenda)\s*/i, '/jadwal ubah ');
     }
 
     const bodyAfterPrefix = normalizedCmd
-        .replace(/^(!jadwal|\/jadwal|!schedule|\/schedule|!agenda)\s*/i, '')
+        .replace(/^\/(jadwal|schedule)\s*/i, '')
         .trim();
 
     if (!bodyAfterPrefix || /^(help|bantuan|menu|\?)$/i.test(bodyAfterPrefix)) {
@@ -1382,29 +1381,28 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         } else {
             const parsedDate = parseFlexibleDateInput(argText);
             if (!parsedDate.valid) {
-                return `⚠️ ${parsedDate.error}`;
+                return parsedDate.error;
             }
             filterLabel = formatIndoDateFromYmd(parsedDate.date);
             items = await getSchedulesFromDb({ date: parsedDate.date });
         }
 
         if (items.length === 0) {
-            return (
-                `📅 *Daftar Jadwal — ${filterLabel}*\n\n` +
-                `Belum ada jadwal yang tercatat untuk periode ini.\n` +
-                `Ketik \`/jadwal tambah <judul> | <tanggal> | <jam mulai> | <jam selesai> | <lokasi>\` untuk menambahkan.`
-            );
+            return `Belum ada jadwal yang tercatat untuk ${filterLabel}.`;
         }
 
+        // Daftar multi-hari tetap menampilkan tanggal di atas jadwal pertama tiap harinya
+        const showDateHeaders = new Set(items.map((item) => item.date)).size > 1;
+        let lastDate = '';
         const formattedList = items
-            .map((item, idx) => formatSingleScheduleItem(item, idx + 1))
+            .map((item) => {
+                const withDate = showDateHeaders && item.date !== lastDate;
+                lastDate = item.date;
+                return formatSingleScheduleItem(item, null, withDate);
+            })
             .join('\n\n');
 
-        return (
-            `DAFTAR JADWAL APTIKA TOOLS\n` +
-            `Periode: ${filterLabel} (Total: ${items.length} jadwal)\n\n` +
-            `${formattedList}`
-        );
+        return `Jadwal ${filterLabel}\n\n${formattedList}`;
     }
 
     // ========================================================================
@@ -1472,10 +1470,8 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             return (
                 `⚠️ *Jadwal Bentrok Terdeteksi!*\n\n` +
                 `Pada tanggal *${formatIndoDateFromYmd(dateCheck.date)}* jam *${startCheck.short} - ${endCheck.short || 'Selesai'}*, sudah ada jadwal lain:\n` +
-                `• *[ID: ${conflict.id}] ${conflict.kegiatan}*\n` +
-                `• Waktu: *${conflict.waktu}*\n` +
-                `• Lokasi: ${conflict.lokasi || '-'}\n\n` +
-                `Silakan pilih jam lain atau ubah jadwal tersebut dengan \`/jadwal ubah ${conflict.id} | mulai=...\`.`
+                `${formatSingleScheduleItem(conflict)}\n\n` +
+                `Silakan pilih jam lain atau ubah jadwal tersebut terlebih dahulu.`
             );
         }
 
@@ -1503,7 +1499,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         if (!created) {
             throw new Error('Jadwal tersimpan, tetapi detailnya tidak dapat dimuat untuk ditampilkan.');
         }
-        return formatSingleScheduleItem(created, 1);
+        return `Jadwal berhasil ditambahkan.\n\n${formatIndoDateFromYmd(created.date)}\n${formatSingleScheduleItem(created)}`;
     }
 
     // ========================================================================
@@ -1528,7 +1524,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         const scheduleId = parseInt(parts[0].replace(/[^0-9]/g, ''), 10);
 
         if (!scheduleId) {
-            return `⚠️ *ID Jadwal tidak valid.* Ketik \`/jadwal list\` terlebih dahulu untuk melihat nomor \`[ID: ...]\` jadwal.`;
+            return 'Jadwal yang ingin diubah belum jelas. Sebutkan nama kegiatan dan tanggalnya, misalnya: /aptika pindahkan rapat SPBE besok ke jam 13.00';
         }
 
         await ensureSchedulesTableAndSeed();
@@ -1537,7 +1533,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             [scheduleId]
         );
         if (existingRows.length === 0) {
-            return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`/jadwal list\` untuk melihat daftar ID yang tersedia.`;
+            return 'Jadwal yang dimaksud tidak ditemukan. Ketik /aptika /jadwal list untuk melihat jadwal yang tersedia.';
         }
 
         const currentItem = mapRowToScheduleItem(existingRows[0]);
@@ -1598,7 +1594,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             return (
                 `⚠️ *Perubahan Ditolak karena Jadwal Bentrok!*\n\n` +
                 `Waktu baru yang kamu pilih bertabrakan dengan:\n` +
-                `• *[ID: ${conflict.id}] ${conflict.kegiatan}* (${conflict.waktu})`
+                `${formatSingleScheduleItem(conflict)}`
             );
         }
 
@@ -1610,7 +1606,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         if (!updated) {
             throw new Error('Detail jadwal tidak dapat dimuat kembali setelah perubahan.');
         }
-        return formatSingleScheduleItem(updated, 1);
+        return `Jadwal berhasil diubah.\n\n${formatIndoDateFromYmd(updated.date)}\n${formatSingleScheduleItem(updated)}`;
     }
 
     // ========================================================================
@@ -1620,11 +1616,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
     if (['hapus', 'delete', 'del', 'remove', 'batal'].includes(subCommand)) {
         const scheduleId = parseInt(argText.replace(/[^0-9]/g, ''), 10);
         if (!scheduleId) {
-            return (
-                `⚠️ *Masukkan ID jadwal yang ingin dihapus.*\n` +
-                `Contoh: \`/jadwal hapus 2\`\n\n` +
-                `_(Ketik \`/jadwal list\` untuk melihat nomor ID jadwal)_`
-            );
+            return 'Jadwal yang ingin dihapus belum jelas. Sebutkan nama kegiatan dan tanggalnya, misalnya: /aptika hapus agenda rapat SPBE besok';
         }
 
         await ensureSchedulesTableAndSeed();
@@ -1633,7 +1625,7 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
             [scheduleId]
         );
         if (existingRows.length === 0) {
-            return `⚠️ Jadwal dengan *ID #${scheduleId}* tidak ditemukan di database. Ketik \`/jadwal list\` untuk mengecek ID yang tersedia.`;
+            return 'Jadwal yang dimaksud tidak ditemukan. Ketik /aptika /jadwal list untuk melihat jadwal yang tersedia.';
         }
 
         const targetItem = mapRowToScheduleItem(existingRows[0]);
@@ -1646,14 +1638,10 @@ async function handleScheduleManagementCommand(msg, textMessage, botUser = null)
         });
 
         return (
-            `⚠️ *KONFIRMASI HAPUS JADWAL*\n\n` +
-            `Apakah kamu yakin ingin menghapus jadwal berikut?\n` +
-            `• *ID:* #${targetItem.id}\n` +
-            `• *Kegiatan:* ${targetItem.kegiatan}\n` +
-            `• *Tanggal:* ${formatIndoDateFromYmd(targetItem.date)}\n` +
-            `• *Waktu:* ${targetItem.waktu}\n` +
-            `• *Lokasi:* ${targetItem.lokasi || '-'}\n\n` +
-            `👉 Balas *YA* (dalam 90 detik) untuk melanjutkan penghapusan, atau balas *BATAL* untuk membatalkan.`
+            `Apakah kamu yakin ingin menghapus jadwal berikut?\n\n` +
+            `${formatIndoDateFromYmd(targetItem.date)}\n` +
+            `${formatSingleScheduleItem(targetItem)}\n\n` +
+            `Balas /aptika /ya dalam 90 detik untuk menghapus, atau /aptika /batal untuk membatalkan.`
         );
     }
 

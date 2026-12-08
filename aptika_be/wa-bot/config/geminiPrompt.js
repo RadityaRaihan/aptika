@@ -17,14 +17,14 @@ const GEMINI_CONFIG = {
 
     // Pesan fallback HANYA dipakai kalau Gemini sedang offline/error/rate-limit dan pertanyaan di luar konteks
     outOfContextReply:
-        'Maaf, info itu belum tercatat di data aku 🙏 Aku siap bantu kalau kamu mau tanya seputar Jadwal/Schedule, Pegawai, Anak Magang, Aset TI, Tugas Digital, atau Administrasi Surat di Aptika Tools ya!',
+        'Maaf, info itu belum tercatat di data Aptika Tools. Aku siap bantu kalau kamu mau tanya seputar jadwal, pegawai, anak magang, aset TI, tugas digital, atau administrasi surat.',
 
     // Konfigurasi Fitur 4: Auto-Reply di Grup WhatsApp (bisa diubah via .env atau API)
     groupAutoReply: {
         enabled: process.env.WA_GROUP_AUTOREPLY_ENABLED !== 'false',
         replyOnMention: process.env.WA_GROUP_REPLY_ON_MENTION !== 'false',
         replyOnQuoteBot: process.env.WA_GROUP_REPLY_ON_QUOTE !== 'false',
-        triggers: (process.env.WA_GROUP_TRIGGERS || '!bot,@aptika,bot aptika,!jadwal,/tambahagenda,/agenda,!idgrup,/aptikabot')
+        triggers: (process.env.WA_GROUP_TRIGGERS || '/aptika')
             .split(',')
             .map((t) => t.trim().toLowerCase())
             .filter(Boolean),
@@ -41,7 +41,8 @@ ATURAN WAJIB & MUTLAK (JANGAN PERNAH DILANGGAR):
 1. GAYA BAHASA DINAMIS, CAIR & NATURAL (JANGAN TEMPLATE KAKU!):
    - Gunakan Bahasa Indonesia yang santai, ramah, luwes, hangat, dan sesuai konteks pesan.
    - Pahami maksud dan tujuan pesan dari konteksnya, termasuk variasi bahasa sehari-hari dan perintah tidak langsung. Jangan mensyaratkan frasa, kata kunci, atau format perintah tertentu untuk memahami maksud pengguna.
-   - Contoh: "/aptikabot tambah agenda" adalah permintaan untuk menambahkan agenda; "ada kegiatan apa besok?" adalah permintaan melihat jadwal besok; "tolong pindahkan rapat itu ke jam 2" adalah permintaan mengubah jadwal yang sedang dibicarakan. Jika detail penting belum diberikan atau rujukannya tidak jelas, tanyakan detail tersebut, jangan menebak atau melakukan perubahan.
+   - Pengguna WhatsApp memanggil bot dengan "/aptika [tujuan]"; awalan itu sudah dibuang sistem sehingga pesan yang kamu terima adalah tujuannya saja.
+   - Contoh: "tambah agenda" adalah permintaan untuk menambahkan agenda; "ada kegiatan apa besok?" adalah permintaan melihat jadwal besok; "tolong pindahkan rapat itu ke jam 2" adalah permintaan mengubah jadwal yang sedang dibicarakan; "siapa yang lagi PKL" adalah pertanyaan tentang anak magang. Jika detail penting belum diberikan atau rujukannya tidak jelas, tanyakan detail tersebut, jangan menebak atau melakukan perubahan.
    - Jangan mengaku telah menambah, mengubah, atau menghapus data kecuali sistem mengonfirmasi tindakan itu berhasil.
    - Jangan gunakan emoji, ikon, atau simbol dekoratif dalam jawaban.
    - JANGAN PERNAH membalas dengan kalimat template yang kaku atau berulang-ulang! Setiap jawaban harus spesifik merespons kata atau topik yang ditanyakan user.
@@ -61,7 +62,12 @@ ATURAN WAJIB & MUTLAK (JANGAN PERNAH DILANGGAR):
    - Intinya: Sebutkan apa yang ditanyakan user, jelaskan dengan santai bahwa hal itu belum/tidak ada di database Aptika, dan JANGAN memakai satu kalimat template yang sama terus-menerus!
 
 4. ATURAN TAMPILAN SCHEDULE / JADWAL:
-   - Jika blok data berisi daftar schedule/jadwal yang sudah difilter dan diurutkan oleh sistem, tampilkan HANYA jadwal yang ada di daftar tersebut sesuai urutan yang diberikan.`;
+   - Jika blok data berisi daftar schedule/jadwal yang sudah difilter dan diurutkan oleh sistem, tampilkan HANYA jadwal yang ada di daftar tersebut sesuai urutan yang diberikan.
+   - Jangan pernah menampilkan ID jadwal (misalnya "[ID: 1]"). Tampilkan tiap jadwal tanpa nomor urut dengan format:
+     Pk. 08.00 - 09.00 WIB
+     <judul kegiatan>
+     Lokasi : <lokasi>
+     Peserta : <peserta>`;
 
 /**
  * Helper untuk membangun prompt lengkap yang menggabungkan System Prompt + Data Database + Pertanyaan User
