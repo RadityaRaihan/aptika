@@ -141,6 +141,39 @@ function deleteAutomation(id) {
     return list;
 }
 
+// Perintah mengubah agenda harus tetap sampai ke AI walau kebetulan memuat kata kunci
+// (misalnya "tambah agenda sosialisasi jam kerja").
+const SCHEDULE_CHANGE_PATTERN =
+    /\b(tambah|tambahkan|buat|buatkan|catat|jadwalkan|ubah|ganti|geser|pindah|pindahkan|undur|majukan|hapus|batalkan)\b/i;
+
+function normalizeForKeyword(text) {
+    return String(text ?? '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+}
+
+/**
+ * Cari jawaban otomatis yang kata kuncinya muncul utuh di dalam pesan ("aset" tidak cocok dengan
+ * "asetnya"). Jika beberapa cocok, kata kunci terpanjang (paling spesifik) yang dipakai.
+ */
+function findAutomationReply(text, automations = getAutomations()) {
+    const message = normalizeForKeyword(text);
+    if (!message) return null;
+    const isScheduleChange = SCHEDULE_CHANGE_PATTERN.test(message);
+
+    const matches = automations
+        .map((item) => ({ keyword: normalizeForKeyword(item.keyword), reply: item.reply }))
+        .filter(({ keyword, reply }) => {
+            if (!keyword || !reply) return false;
+            if (message === keyword) return true;
+            return !isScheduleChange && ` ${message} `.includes(` ${keyword} `);
+        })
+        .sort((a, b) => b.keyword.length - a.keyword.length);
+
+    return matches[0]?.reply || null;
+}
+
 function extractStartMinutes(waktuStr = '') {
     const match = waktuStr.match(/(\d{1,2})[.:](\d{2})/);
     if (!match) return 9999;
@@ -469,7 +502,14 @@ async function handleIncomingMessage(msg, sendSafeMessageRaw, passedBotUser = nu
         }
     }
 
-    // 4. Bahasa bebas: maksud pesan dipahami Smart AI (Gemini), bukan pencocokan kata kunci
+    // 4. Jawaban otomatis dari dashboard: dipakai sebelum AI, dan tetap jalan saat AI nonaktif
+    const automationReply = findAutomationReply(textMessage);
+    if (automationReply) {
+        await replyAndRemember(automationReply);
+        return;
+    }
+
+    // 5. Bahasa bebas: maksud pesan dipahami Smart AI (Gemini), bukan pencocokan kata kunci
     if (!aiConfig.enabled) {
         await sendSafeMessage(
             senderJid,
@@ -573,7 +613,7 @@ async function handleIncomingMessage(msg, sendSafeMessageRaw, passedBotUser = nu
         return;
     }
 
-    // 5. Selain urusan jadwal: jawab dengan Smart AI berbasis data Aptika Tools
+    // 6. Selain urusan jadwal: jawab dengan Smart AI berbasis data Aptika Tools
     try {
         const aiReply = await aiService.handleAiQuery(
             textMessage,
@@ -607,6 +647,7 @@ module.exports = {
     setAiConfig,
     getScheduleConfig,
     setScheduleConfig,
+    findAutomationReply,
     getAutomations,
     addAutomation,
     deleteAutomation,

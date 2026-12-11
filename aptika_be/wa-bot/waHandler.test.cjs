@@ -195,3 +195,31 @@ test('delete confirmations accept /ya and /batal and bypass the cooldown only wh
     assert.equal(shouldRateLimitCommand('/jadwal hapus 12', true, false), true);
     assert.equal(shouldRateLimitCommand('jadwal hari ini', false, false), false);
 });
+
+test('dashboard automations answer before the AI, without hijacking schedule changes', async () => {
+    const { findAutomationReply } = require('./waHandler');
+    const rules = [
+        { keyword: 'kerja', reply: 'umum' },
+        { keyword: 'Jam Kerja', reply: 'spesifik' },
+    ];
+    assert.equal(findAutomationReply('JAM KERJA?', rules), 'spesifik');
+    assert.equal(findAutomationReply('kak, jam kerja kantor berapa?', rules), 'spesifik');
+    assert.equal(findAutomationReply('pekerjaan hari ini', rules), null);
+    assert.equal(findAutomationReply('tambah agenda sosialisasi jam kerja besok', rules), null);
+    assert.equal(findAutomationReply('jadwal hari ini', rules), null);
+
+    const { addAutomation, deleteAutomation } = require('./waHandler');
+    const rule = addAutomation('kata kunci uji otomatis', 'Balasan uji otomatis');
+    try {
+        await withAiStubs({}, async (calls) => {
+            assert.equal(
+                await getReply('/aptika kata kunci uji otomatis', { remoteJid: 'auto@s.whatsapp.net' }),
+                'Balasan uji otomatis'
+            );
+            assert.equal(await getReply('kata kunci uji otomatis', { remoteJid: 'auto@s.whatsapp.net' }), '');
+            assert.equal(calls.interpret.length + calls.ai.length, 0);
+        });
+    } finally {
+        deleteAutomation(rule.id);
+    }
+});
